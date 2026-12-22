@@ -1,0 +1,117 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getSessionFromRequest } from '@/lib/auth';
+import { prisma } from '@/lib/prisma';
+import { getRepoCommits } from '@/lib/github';
+import { matchCommitAuthor } from '@/lib/commit-match';
+
+export async function GET(req: NextRequest) {
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  try {
+    const whereClause =
+      session.role === 'SUPERVISOR'
+        ? { members: { some: { supervisorId: session.userId } } }
+        : undefined;
+
+    const groups = await prisma.fypGroup.findMany({
+      where: whereClause,
+      include: {
+        members: { select: { id: true, name: true, email: true, githubUsername: true } },
+        repository: true,
+      },
+    });
+
+    const analyticsResults = (
+      await Promise.all(
+        groups.map(async (group) => {
+          if (!group.repository) return null;
+
+          const [owner, repoName] = group.repository.fullName.split('/');
+          const rawCommits = await getRepoCommits(owner, repoName);
+
+          const memberStats = group.members.map((m) => ({
+            id: m.id,
+            name: m.name,
+            email: m.email.toLowerCase(),
+            githubUsername: (m.githubUsername || '').toLowerCase(),
+            count: 0,
+            percentage: 0,
+          }));
+
+          let totalLogged = 0;
+          const unlinked: Record<string, number> = {};
+          (rawCommits || []).forEach((c: any) => {
+            const matched = matchCommitAuthor(c, memberStats);
+            if (matched) {
+              matched.count += 1;
+            } else {
+              const who = c.author?.login || c.commit?.author?.name || 'Unknown';
+              unlinked[who] = (unlinked[who] || 0) + 1;
+            }
+            totalLogged += 1;
+          });
+
+          const contributionsList = [
+            ...memberStats.map((m) => ({
+              name: m.name,
+              count: m.count,
+              percentage: totalLogged > 0 ? Math.round((m.count / totalLogged) * 100) : 0,
+              linked: true,
+            })),
+            ...Object.entries(unlinked).map(([who, count]) => ({
+              name: `${who} (not a member)`,
+              count,
+              percentage: totalLogged > 0 ? Math.round((count / totalLogged) * 100) : 0,
+              linked: false,
+            })),
+          ];
+
+          const commitActivity: Record<string, number> = {};
+          const recentCommits = (rawCommits || []).slice(0, 10).map((c: any) => ({
+            sha: c.sha.substring(0, 7),
+            message: c.commit.message,
+            author: c.commit.author?.name || c.author?.login || 'Unknown',
+            date: c.commit.author?.date,
+          }));
+
+          (rawCommits || []).forEach((c: any) => {
+            const dateStr = c.commit?.author?.date?.split('T')[0] || 'Unknown';
+            commitActivity[dateStr] = (commitActivity[dateStr] || 0) + 1;
+          });
+
+          const timeline = Object.entries(commitActivity)
+            .map(([date, count]) => ({ date, count }))
+            .sort((a, b) => a.date.localeCompare(b.date));
+
+          return {
+            groupId: group.id,
+            groupName: group.name,
+            repoId: group.repository.id,
+            repoName: group.repository.name,
+            fullName: group.repository.fullName,
+            htmlUrl: group.repository.htmlUrl,
+            cloneUrl: group.repository.cloneUrl,
+            isLocked: group.repository.isLocked,
+            members: group.members.map(({ id, name, email }) => ({ id, name, email })),
+            totalCommits: rawCommits.length,
+            contributions: contributionsList,
+            recentCommits,
+            timeline,
+            lastActivity: rawCommits.length > 0 ? rawCommits[0]?.commit?.author?.date : group.repository.updatedAt,
+          };
+        })
+      )
+    ).filter(Boolean);
+
+    return NextResponse.json({
+      analytics: analyticsResults,
+      totalGroups: analyticsResults.length,
+    });
+  } catch (error: any) {
+    console.error('Analytics error:', error);
+    return NextResponse.json({ error: 'Failed to generate group analytics' }, { status: 500 });
+  }
+}

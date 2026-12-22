@@ -1,36 +1,80 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# FYP Git Governance Portal
 
-## Getting Started
+A full-stack Next.js academic portal designed for university Final Year Projects (FYP) with strict Role-Based Access Control (RBAC), multi-student teams (2 to 4 members), milestone deadline code-freezing, supervisor rubric evaluation, weekly meeting diaries, and direct GitHub integration via Octokit and Neon PostgreSQL.
 
-First, run the development server:
+---
+
+## 🚀 Setup Instructions on Another PC
+
+### Prerequisites
+- **Node.js**: v18.18.0 or later (v20+ recommended)
+- **npm** or **pnpm** / **yarn**
+
+### 1. Extract and Install Dependencies
+Open your terminal in the extracted folder:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### 2. Environment Variables (.env)
+The `.env` file is already included with your Neon PostgreSQL database and GitHub Personal Access Token:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```env
+DATABASE_URL="postgresql://user:password@your-neon-host.neon.tech/neondb?sslmode=require"
+GITHUB_PAT="ghp_your_github_personal_access_token_here"
+JWT_SECRET="your_secure_jwt_secret_key"
+NEXT_PUBLIC_APP_NAME="FYP Git Governance Portal"
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### 3. Generate Prisma Client
+Generate the type-safe Prisma client for your local environment:
 
-## Learn More
+```bash
+npx prisma generate
+```
 
-To learn more about Next.js, take a look at the following resources:
+### 4. Run the Development Server
+```bash
+npm run dev
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Open **[http://localhost:3000](http://localhost:3000)** in your browser.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+---
 
-## Deploy on Vercel
+## 🔑 Default Accounts (Pre-Seeded)
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+| Role | Email | Password | Details |
+| :--- | :--- | :--- | :--- |
+| **FYP Member 1 (Student)** | `student1@uni.edu` | `fyp123456` | Group leader / member |
+| **FYP Member 2 (Student)** | `student2@uni.edu` | `fyp123456` | Group partner |
+| **Project Supervisor** | `supervisor@uni.edu` | `fyp123456` | Analytics, Rubrics & Diary |
+| **University Head (Admin)** | `head@uni.edu` | `fyp123456` | Full Control & Account Creator |
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+---
+
+## 🌟 Core Features Included
+
+1. **FYP Group Hub (2 to 4 Members)**:
+   - Group leader creates the project group and provisions 1 single shared private GitHub repository.
+   - Leader invites group partners by university email address.
+   - Max 4 members strictly enforced.
+
+2. **Milestone Scheduling & Automatic Git Commit Freezing**:
+   - Supervisors/Admin can schedule phases (`Proposal Defense`, `Mid-Term Evaluation`, `Final Code Freeze`).
+   - Automatically queries GitHub API and freezes the exact Git Commit SHA at evaluation time.
+
+3. **Accreditation Rubric Grading (100 Points)**:
+   - Code Quality (25 pts), Git Consistency (25 pts), Documentation (25 pts), Presentation & Defense (25 pts).
+   - Public remarks for students + confidential internal department notes.
+
+4. **Supervisor Analytics & Contribution Breakdown**:
+   - Analyzes commit history to show percentage contributed per member (e.g., 60% vs 40%).
+   - Bar charts & donut graphs powered by Recharts.
+
+5. **Meeting Minutes & Deliverables Diary**:
+   - Official records of weekly progress meetings, verified deliverables, and action items.
+
+6. **Web Code Push & Terminal Setup**:
+   - Students can commit and push directly from the browser or use local terminal git commands.

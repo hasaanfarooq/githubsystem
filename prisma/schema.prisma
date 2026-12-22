@@ -1,0 +1,311 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  FYP_MEMBER
+  SUPERVISOR
+  UNI_HEAD
+  ADMIN
+  FYP_HEAD
+  PANEL_MEMBER
+}
+
+enum MilestonePhase {
+  PROPOSAL
+  SRS
+  DESIGN
+  DEVELOPMENT
+  TESTING
+  DEFENSE
+  PROPOSAL_DEFENSE
+  MID_TERM_EVALUATION
+  FINAL_CODE_FREEZE
+  CUSTOM
+}
+
+enum ProposalStatus {
+  DRAFT
+  SUBMITTED
+  REVISION_REQUIRED
+  APPROVED
+  REJECTED
+}
+
+enum RequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+model User {
+  id           String      @id @default(uuid())
+  name         String
+  email          String    @unique
+  rollNumber     String?   @unique
+  githubUsername String?
+  session        String    @default("Fall 2026")
+  passwordHash   String
+  role         Role        @default(FYP_MEMBER)
+  
+  supervisorId String?
+  supervisor   User?       @relation("SupervisorFYPs", fields: [supervisorId], references: [id], onDelete: SetNull)
+  fypMembers   User[]      @relation("SupervisorFYPs")
+  
+  groupId      String?
+  group        FypGroup?   @relation("GroupMembers", fields: [groupId], references: [id], onDelete: SetNull)
+  ledGroups    FypGroup[]  @relation("GroupLeader")
+
+  feedbacks          CommitFeedback[]
+  supervisedMeetings MeetingLog[]     @relation("SupervisorMeetings")
+  studentMeetings    MeetingLog[]     @relation("StudentMeetings")
+  gradedEvaluations  MilestoneGrade[] @relation("SupervisorGrades")
+
+  sentRequests       SupervisorRequest[] @relation("StudentRequests")
+  receivedRequests   SupervisorRequest[] @relation("SupervisorRequests")
+  submissionComments SubmissionComment[]
+  notifications      Notification[]
+  panelScores        PanelScore[]
+  
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+}
+
+model FypGroup {
+  id          String       @id @default(uuid())
+  name        String
+  session     String       @default("Fall 2026")
+  
+  leaderId    String
+  leader      User         @relation("GroupLeader", fields: [leaderId], references: [id], onDelete: Cascade)
+
+  members     User[]       @relation("GroupMembers")
+  repository  Repository?
+  grades      MilestoneGrade[]
+  proposals   Proposal[]
+  submissions PhaseSubmission[]
+  defenses    DefenseSchedule[]
+  requests    SupervisorRequest[]
+
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+}
+
+model Proposal {
+  id              String         @id @default(uuid())
+  title           String
+  abstract        String
+  domain          String
+  objectives      String
+  status          ProposalStatus @default(SUBMITTED)
+  committeeNotes  String?
+  version         Int            @default(1)
+
+  groupId         String
+  group           FypGroup       @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+}
+
+model SupervisorRequest {
+  id           String        @id @default(uuid())
+  message      String?
+  status       RequestStatus @default(PENDING)
+
+  groupId      String
+  group        FypGroup      @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  studentId    String
+  student      User          @relation("StudentRequests", fields: [studentId], references: [id], onDelete: Cascade)
+
+  supervisorId String
+  supervisor   User          @relation("SupervisorRequests", fields: [supervisorId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+}
+
+model PhaseSubmission {
+  id                String         @id @default(uuid())
+  phase             MilestonePhase @default(SRS)
+  title             String
+  docType           String         @default("REPORT") // REPORT, SRS, DIAGRAM, PRESENTATION
+  fileUrl           String         // URL or data reference
+  notes             String?
+  version           Int            @default(1)
+  similarityScore   Float?         // Turnitin / Plagiarism %
+  plagiarismUrl     String?        // Link to Turnitin report
+  plagiarismStatus  String         @default("PENDING") // PENDING, PASSED, FLAGGED
+
+  groupId           String
+  group             FypGroup       @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  comments          SubmissionComment[]
+
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+}
+
+model SubmissionComment {
+  id           String          @id @default(uuid())
+  body         String
+
+  submissionId String
+  submission   PhaseSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  authorId     String
+  author       User            @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime        @default(now())
+}
+
+model DefenseSchedule {
+  id           String       @id @default(uuid())
+  title        String       // e.g. "Final Defense - Batch 2026"
+  scheduledAt  DateTime
+  room         String       // e.g. "Seminar Hall B"
+  panelNames   String       // Comma-separated panelist names/emails
+  status       String       @default("SCHEDULED") // SCHEDULED, COMPLETED
+
+  groupId      String
+  group        FypGroup     @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  scores       PanelScore[]
+
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+}
+
+model PanelScore {
+  id                String          @id @default(uuid())
+  technicalScore    Int             @default(0) // out of 40
+  presentationScore Int             @default(0) // out of 30
+  qaScore           Int             @default(0) // out of 30
+  totalScore        Int             @default(0) // out of 100
+  remarks           String?
+
+  defenseId         String
+  defense           DefenseSchedule @relation(fields: [defenseId], references: [id], onDelete: Cascade)
+
+  evaluatorId       String
+  evaluator         User            @relation(fields: [evaluatorId], references: [id], onDelete: Cascade)
+
+  createdAt         DateTime        @default(now())
+
+  @@unique([defenseId, evaluatorId])
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  title     String
+  message   String
+  type      String   @default("INFO") // DEADLINE, APPROVAL, MEETING, DEFENSE, INFO
+  isRead    Boolean  @default(false)
+
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+}
+
+model Repository {
+  id           String   @id @default(uuid())
+  name         String
+  fullName     String
+  githubRepoId BigInt?
+  htmlUrl      String
+  cloneUrl     String
+  description  String?
+  isPrivate    Boolean  @default(true)
+  isLocked     Boolean  @default(false)
+  
+  groupId      String   @unique
+  group        FypGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  feedbacks    CommitFeedback[]
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Milestone {
+  id          String         @id @default(uuid())
+  title       String
+  phase       MilestonePhase @default(MID_TERM_EVALUATION)
+  deadline    DateTime
+  description String?
+  isLocked    Boolean        @default(false)
+
+  grades      MilestoneGrade[]
+
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+}
+
+model MilestoneGrade {
+  id                  String    @id @default(uuid())
+  milestoneId         String
+  milestone           Milestone @relation(fields: [milestoneId], references: [id], onDelete: Cascade)
+
+  groupId             String
+  group               FypGroup  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  supervisorId        String
+  supervisor          User      @relation("SupervisorGrades", fields: [supervisorId], references: [id], onDelete: Cascade)
+
+  lockedCommitSha     String?
+  codeQualityScore    Int       @default(0)
+  gitConsistencyScore Int       @default(0)
+  documentationScore  Int       @default(0)
+  presentationScore   Int       @default(0)
+  totalScore          Int       @default(0)
+  publicRemarks       String?
+  internalNotes       String?
+
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@unique([milestoneId, groupId])
+}
+
+model CommitFeedback {
+  id           String     @id @default(uuid())
+  commitSha    String
+  commitMsg    String?
+  remarks      String
+  status       String     @default("APPROVED")
+
+  repositoryId String
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  authorId     String
+  author       User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+}
+
+model MeetingLog {
+  id              String    @id @default(uuid())
+  title           String
+  meetingDate     DateTime  @default(now())
+  discussion      String
+  deliverables    String
+  actionItems     String
+  nextMeetingDate DateTime?
+
+  supervisorId    String
+  supervisor      User      @relation("SupervisorMeetings", fields: [supervisorId], references: [id], onDelete: Cascade)
+
+  studentId       String
+  student         User      @relation("StudentMeetings", fields: [studentId], references: [id], onDelete: Cascade)
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
