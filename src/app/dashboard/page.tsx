@@ -102,7 +102,7 @@ interface Repository {
     name: string;
     session?: string;
     leader: { id: string; name: string; email: string };
-    members: Array<{ id: string; name: string; email: string }>;
+    members: Array<{ id: string; name: string; email: string; supervisorId?: string | null }>;
   };
 }
 
@@ -2653,7 +2653,7 @@ export default function DashboardPage() {
                         >
                           Edit GitHub
                         </button>
-                        {u.id !== currentUser.id && (
+                        {u.id !== currentUser?.id && (
                           <PaperShredButton
                             onClick={() => handleDeleteUser(u.id, u.name)}
                             label="Delete"

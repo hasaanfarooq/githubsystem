@@ -50,7 +50,7 @@ interface FypModulesProps {
     id: string;
     name: string;
     email: string;
-    role: 'FYP_MEMBER' | 'SUPERVISOR' | 'UNI_HEAD' | 'PANEL_MEMBER';
+    role: 'FYP_MEMBER' | 'SUPERVISOR' | 'UNI_HEAD' | 'ADMIN' | 'FYP_HEAD' | 'PANEL_MEMBER';
     groupId?: string | null;
   };
   activeSection: 'proposals' | 'submissions' | 'defenses' | 'github_score';

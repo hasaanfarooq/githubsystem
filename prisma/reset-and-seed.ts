@@ -155,7 +155,7 @@ async function main() {
       domain: 'Healthcare / Full-Stack',
       abstract: 'Low-bandwidth telemedicine platform with AI symptom triage for rural clinics.',
       objectives: '1. Offline-first patient records\n2. WebRTC doctor consultations\n3. Triage assistant',
-      proposalStatus: ProposalStatus.PENDING,
+      proposalStatus: ProposalStatus.SUBMITTED,
       memberIndices: [11, 12, 13],
       supervisorIndex: 3,
     },
