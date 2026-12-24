@@ -1,6 +1,6 @@
 import { Octokit } from '@octokit/rest';
 
-const GITHUB_PAT = process.env.GITHUB_PAT || '';
+const GITHUB_PAT = (process.env.GITHUB_PAT || '').trim().replace(/^["']|["']$/g, '');
 
 export const octokit = new Octokit({
   auth: GITHUB_PAT,
