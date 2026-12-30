@@ -10,6 +10,7 @@ export async function GET(req: NextRequest) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
+    const forceRefresh = new URL(req.url).searchParams.get('refresh') === '1';
     let where: any = {};
     if (session.role === 'FYP_MEMBER') {
       const user = await prisma.user.findUnique({ where: { id: session.userId } });
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
         groups.map(async (g) => {
           if (!g.repository) return null;
           const [owner, repoName] = g.repository.fullName.split('/');
-          const commits = await getRepoCommits(owner, repoName);
+          const commits = await getRepoCommits(owner, repoName, forceRefresh);
 
           const totalCommits = commits.length;
           const uniqueDays = new Set(
@@ -93,6 +94,7 @@ export async function GET(req: NextRequest) {
               name: m.name,
               email: m.email,
               rollNumber: m.rollNumber || 'N/A',
+              githubUsername: m.githubUsername || null,
               commits: mCommits,
               percentage: totalCommits > 0 ? Math.round((mCommits / totalCommits) * 100) : 0,
               lastCommitDate: lastDate,

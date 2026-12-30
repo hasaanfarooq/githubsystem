@@ -1,4 +1,5 @@
 import { Octokit } from '@octokit/rest';
+import { prisma } from '@/lib/prisma';
 
 const GITHUB_PAT = (process.env.GITHUB_PAT || '').trim().replace(/^["']|["']$/g, '');
 
@@ -83,24 +84,127 @@ export async function removeRepoCollaborator(owner: string, repo: string, userna
 }
 
 const commitsCache = new Map<string, { data: any[]; expiresAt: number }>();
+const CACHE_TTL_MS = 3 * 60_000;
 
-export async function getRepoCommits(owner: string, repo: string) {
-  const key = `${owner}/${repo}`;
-  const cached = commitsCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
+export async function invalidateRepoCache(owner: string, repo: string) {
+  const key = `commits:${owner}/${repo}`;
+  commitsCache.delete(key);
+  try {
+    await prisma.githubCache.deleteMany({ where: { key } });
+  } catch {
+    // ignore cache deletion failure
   }
+}
+
+export async function getRepoCommits(owner: string, repo: string, forceRefresh = false) {
+  const key = `commits:${owner}/${repo}`;
+  const now = Date.now();
+
+  if (!forceRefresh) {
+    // L1: in-memory cache
+    const memCached = commitsCache.get(key);
+    if (memCached && memCached.expiresAt > now) {
+      return memCached.data;
+    }
+
+    // L2: persistent PostgreSQL cache (shared across Vercel serverless instances)
+    try {
+      const dbCached = await prisma.githubCache.findUnique({ where: { key } });
+      if (dbCached && dbCached.expiresAt.getTime() > now && Array.isArray(dbCached.payload)) {
+        const rows = dbCached.payload as any[];
+        commitsCache.set(key, { data: rows, expiresAt: dbCached.expiresAt.getTime() });
+        return rows;
+      }
+    } catch {
+      // fall through to live GitHub fetch
+    }
+  }
+
   try {
     const { data } = await octokit.repos.listCommits({
       owner,
       repo,
       per_page: 50,
     });
-    commitsCache.set(key, { data, expiresAt: Date.now() + 3 * 60_000 });
+    const expiresAt = new Date(now + CACHE_TTL_MS);
+    commitsCache.set(key, { data, expiresAt: expiresAt.getTime() });
+
+    // Store slimmed commit payload in DB cache
+    const slim = data.map((c: any) => ({
+      sha: c.sha,
+      html_url: c.html_url,
+      author: c.author ? { login: c.author.login, avatar_url: c.author.avatar_url } : null,
+      commit: {
+        message: c.commit?.message || '',
+        author: {
+          name: c.commit?.author?.name || '',
+          email: c.commit?.author?.email || '',
+          date: c.commit?.author?.date || '',
+        },
+      },
+    }));
+
+    prisma.githubCache
+      .upsert({
+        where: { key },
+        create: { key, payload: slim as any, expiresAt },
+        update: { payload: slim as any, expiresAt },
+      })
+      .catch(() => {});
+
     return data;
   } catch {
     return [];
   }
+}
+
+export interface RepoAccessSnapshot {
+  collaborators: string[];
+  pendingInvites: Array<{ id: number; login: string; createdAt: string }>;
+}
+
+const accessCache = new Map<string, { data: RepoAccessSnapshot; expiresAt: number }>();
+
+export async function getRepoAccessSnapshot(
+  owner: string,
+  repo: string,
+  forceRefresh = false
+): Promise<RepoAccessSnapshot> {
+  const key = `access:${owner}/${repo}`;
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = accessCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.data;
+  }
+
+  const [collabRes, inviteRes] = await Promise.allSettled([
+    octokit.repos.listCollaborators({ owner, repo, per_page: 50 }),
+    octokit.repos.listInvitations({ owner, repo, per_page: 50 }),
+  ]);
+
+  const collaborators =
+    collabRes.status === 'fulfilled'
+      ? collabRes.value.data.map((u) => (u.login || '').toLowerCase()).filter(Boolean)
+      : [];
+
+  const pendingInvites =
+    inviteRes.status === 'fulfilled'
+      ? inviteRes.value.data
+          .map((inv) => ({
+            id: inv.id,
+            login: (inv.invitee?.login || '').toLowerCase(),
+            createdAt: inv.created_at || '',
+          }))
+          .filter((inv) => !!inv.login)
+      : [];
+
+  const snapshot: RepoAccessSnapshot = { collaborators, pendingInvites };
+  accessCache.set(key, { data: snapshot, expiresAt: now + 60_000 });
+  return snapshot;
+}
+
+export function invalidateAccessCache(owner: string, repo: string) {
+  accessCache.delete(`access:${owner}/${repo}`);
 }
 
 export async function getRepoBranches(owner: string, repo: string) {
@@ -157,6 +261,6 @@ export async function commitFileDirectly(
     content: encodedContent,
     sha: fileSha || undefined,
   });
-  commitsCache.delete(`${owner}/${repo}`);
+  await invalidateRepoCache(owner, repo);
   return data;
 }

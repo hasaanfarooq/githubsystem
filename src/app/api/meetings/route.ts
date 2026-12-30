@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: Fetch meeting logs relevant to the logged-in user
@@ -46,9 +46,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  // Only Supervisor or UNI_HEAD can officially log meeting minutes
-  if (session.role !== 'SUPERVISOR' && session.role !== 'UNI_HEAD') {
-    return NextResponse.json({ error: 'Only Supervisors can record official meeting minutes' }, { status: 403 });
+  // Only Supervisor, FYP Head, or Admin can officially log meeting minutes
+  if (!isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Only Supervisors, FYP Head, or Admin can record official meeting minutes' }, { status: 403 });
   }
 
   try {

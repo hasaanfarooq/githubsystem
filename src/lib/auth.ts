@@ -17,6 +17,17 @@ export interface TokenPayload {
   role: 'FYP_MEMBER' | 'SUPERVISOR' | 'UNI_HEAD' | 'ADMIN' | 'FYP_HEAD' | 'PANEL_MEMBER';
 }
 
+export const ADMIN_ROLES = ['UNI_HEAD', 'FYP_HEAD', 'ADMIN'] as const;
+export const STAFF_ROLES = ['SUPERVISOR', 'UNI_HEAD', 'FYP_HEAD', 'ADMIN'] as const;
+
+export function isAdminRole(role?: string | null): boolean {
+  return !!role && (ADMIN_ROLES as readonly string[]).includes(role);
+}
+
+export function isStaffRole(role?: string | null): boolean {
+  return !!role && (STAFF_ROLES as readonly string[]).includes(role);
+}
+
 export async function hashPassword(password: string): Promise<string> {
   const salt = await bcrypt.genSalt(10);
   return bcrypt.hash(password, salt);

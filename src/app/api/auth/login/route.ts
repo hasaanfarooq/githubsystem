@@ -5,8 +5,8 @@ import { checkRateLimit } from '@/lib/rateLimit';
 
 export async function POST(req: NextRequest) {
   try {
-    const ip = req.headers.get('x-forwarded-for') || 'local';
-    if (!checkRateLimit(`login:${ip}`, 10, 60_000)) {
+    const ip = (req.headers.get('x-forwarded-for') || 'local').split(',')[0].trim();
+    if (!(await checkRateLimit(`login:${ip}`, 10, 60_000))) {
       return NextResponse.json({ error: 'Too many login attempts. Please try again in 1 minute.' }, { status: 429 });
     }
     const { email, password } = await req.json();

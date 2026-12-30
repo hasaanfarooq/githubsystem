@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: List supervisor allocation requests
@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
 // PATCH: Supervisor accepts/rejects OR Admin directly assigns
 export async function PATCH(req: NextRequest) {
   const session = getSessionFromRequest(req);
-  if (!session || (session.role !== 'SUPERVISOR' && session.role !== 'UNI_HEAD')) {
+  if (!session || !isStaffRole(session.role)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: Fetch commit feedbacks for a repository
@@ -56,9 +56,9 @@ export async function POST(
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  // Only Supervisor or UNI_HEAD can leave review remarks
-  if (session.role !== 'SUPERVISOR' && session.role !== 'UNI_HEAD') {
-    return NextResponse.json({ error: 'Only Supervisors and University Heads can leave commit reviews' }, { status: 403 });
+  // Only Supervisor, FYP Head, or Admin can leave review remarks
+  if (!isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Only Supervisors, FYP Head, and Admin can leave commit reviews' }, { status: 403 });
   }
 
   const { id } = await params;

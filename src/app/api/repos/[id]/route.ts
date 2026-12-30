@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getSessionFromRequest, isAdminRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { deleteGitHubRepo } from '@/lib/github';
 
@@ -12,10 +12,10 @@ export async function DELETE(
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  // Strictly University Head (Admin) has full authority to delete any repository
-  if (session.role !== 'UNI_HEAD') {
+  // University Head, FYP Head, and Admin have authority to delete repositories
+  if (!isAdminRole(session.role)) {
     return NextResponse.json(
-      { error: 'Forbidden: Only the University Head has authority to delete repositories.' },
+      { error: 'Forbidden: Only FYP Head or Admin has authority to delete repositories.' },
       { status: 403 }
     );
   }

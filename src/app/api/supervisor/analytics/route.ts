@@ -11,6 +11,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    const forceRefresh = new URL(req.url).searchParams.get('refresh') === '1';
     const whereClause =
       session.role === 'SUPERVISOR'
         ? { members: { some: { supervisorId: session.userId } } }
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
           if (!group.repository) return null;
 
           const [owner, repoName] = group.repository.fullName.split('/');
-          const rawCommits = await getRepoCommits(owner, repoName);
+          const rawCommits = await getRepoCommits(owner, repoName, forceRefresh);
 
           const memberStats = group.members.map((m) => ({
             id: m.id,
@@ -56,13 +57,17 @@ export async function GET(req: NextRequest) {
 
           const contributionsList = [
             ...memberStats.map((m) => ({
+              id: m.id,
               name: m.name,
+              githubUsername: m.githubUsername || null,
               count: m.count,
               percentage: totalLogged > 0 ? Math.round((m.count / totalLogged) * 100) : 0,
               linked: true,
             })),
             ...Object.entries(unlinked).map(([who, count]) => ({
+              id: `unlinked-${who}`,
               name: `${who} (not a member)`,
+              githubUsername: who,
               count,
               percentage: totalLogged > 0 ? Math.round((count / totalLogged) * 100) : 0,
               linked: false,
@@ -95,7 +100,7 @@ export async function GET(req: NextRequest) {
             htmlUrl: group.repository.htmlUrl,
             cloneUrl: group.repository.cloneUrl,
             isLocked: group.repository.isLocked,
-            members: group.members.map(({ id, name, email }) => ({ id, name, email })),
+            members: group.members.map(({ id, name, email, githubUsername }) => ({ id, name, email, githubUsername })),
             totalCommits: rawCommits.length,
             contributions: contributionsList,
             recentCommits,

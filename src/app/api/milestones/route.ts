@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getSessionFromRequest, isAdminRole, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: Fetch all academic milestones
@@ -34,11 +34,11 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST: Create or schedule an academic milestone (Uni Head or Supervisor)
+// POST: Create or schedule an academic milestone (FYP Head, Admin, or Supervisor)
 export async function POST(req: NextRequest) {
   const session = getSessionFromRequest(req);
-  if (!session || (session.role !== 'UNI_HEAD' && session.role !== 'SUPERVISOR')) {
-    return NextResponse.json({ error: 'Only Academic Supervisors and Head can create milestones' }, { status: 403 });
+  if (!session || !isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Only Supervisors, FYP Head, or Admin can create milestones' }, { status: 403 });
   }
 
   try {
@@ -62,5 +62,27 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error('Create milestone error:', error);
     return NextResponse.json({ error: 'Failed to create milestone' }, { status: 500 });
+  }
+}
+
+// DELETE: Remove a milestone deadline (FYP Head or Admin)
+export async function DELETE(req: NextRequest) {
+  const session = getSessionFromRequest(req);
+  if (!session || !isAdminRole(session.role)) {
+    return NextResponse.json({ error: 'Only FYP Head or Admin can delete milestones' }, { status: 403 });
+  }
+
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+    if (!id) {
+      return NextResponse.json({ error: 'Milestone ID is required' }, { status: 400 });
+    }
+
+    await prisma.milestone.delete({ where: { id } });
+    return NextResponse.json({ message: 'Deadline removed successfully' });
+  } catch (error: any) {
+    console.error('Delete milestone error:', error);
+    return NextResponse.json({ error: 'Failed to delete milestone' }, { status: 500 });
   }
 }

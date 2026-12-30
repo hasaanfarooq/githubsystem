@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getRepoCommits } from '@/lib/github';
 
@@ -9,8 +9,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const session = getSessionFromRequest(req);
-  if (!session || (session.role !== 'SUPERVISOR' && session.role !== 'UNI_HEAD')) {
-    return NextResponse.json({ error: 'Only Supervisors and University Heads can evaluate milestones' }, { status: 403 });
+  if (!session || !isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Only Supervisors, FYP Head, and Admin can evaluate milestones' }, { status: 403 });
   }
 
   const { id } = await params; // milestoneId

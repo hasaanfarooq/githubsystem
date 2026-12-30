@@ -6,8 +6,8 @@ import { checkRateLimit } from '@/lib/rateLimit';
 // POST: Self-registration for Students (FYP_MEMBER)
 export async function POST(req: NextRequest) {
   try {
-    const ip = req.headers.get('x-forwarded-for') || 'local';
-    if (!checkRateLimit(`register:${ip}`, 5, 60_000)) {
+    const ip = (req.headers.get('x-forwarded-for') || 'local').split(',')[0].trim();
+    if (!(await checkRateLimit(`register:${ip}`, 5, 60_000))) {
       return NextResponse.json({ error: 'Too many registration attempts. Please try again in 1 minute.' }, { status: 429 });
     }
 

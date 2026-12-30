@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionFromRequest } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { deleteGitHubRepo, addRepoCollaborator, removeRepoCollaborator } from '@/lib/github';
+import { deleteGitHubRepo, addRepoCollaborator, removeRepoCollaborator, getRepoAccessSnapshot, invalidateAccessCache } from '@/lib/github';
 
 // GET: Fetch all repositories with full group members & supervisor details
 export async function GET(req: NextRequest) {
@@ -38,6 +38,7 @@ export async function GET(req: NextRequest) {
                 name: true,
                 email: true,
                 rollNumber: true,
+                githubUsername: true,
                 supervisorId: true,
                 supervisor: { select: { id: true, name: true } },
               },
@@ -48,10 +49,33 @@ export async function GET(req: NextRequest) {
       orderBy: { updatedAt: sortOrder },
     });
 
-    const safeRepos = repos.map((r) => ({
-      ...r,
-      githubRepoId: r.githubRepoId ? r.githubRepoId.toString() : null,
-    }));
+    const safeRepos = await Promise.all(
+      repos.map(async (r) => {
+        const [owner, repoName] = r.fullName.split('/');
+        const snap = await getRepoAccessSnapshot(owner, repoName).catch(() => ({
+          collaborators: [] as string[],
+          pendingInvites: [] as Array<{ id: number; login: string; createdAt: string }>,
+        }));
+
+        const membersWithStatus = (r.group?.members || []).map((m) => {
+          const handle = (m.githubUsername || '').trim().replace(/^@+/, '').toLowerCase();
+          let githubAccessStatus: 'ACCEPTED' | 'PENDING' | 'NOT_INVITED' | 'NO_USERNAME' = 'NO_USERNAME';
+          if (handle) {
+            if (snap.collaborators.includes(handle)) githubAccessStatus = 'ACCEPTED';
+            else if (snap.pendingInvites.some((inv) => inv.login === handle)) githubAccessStatus = 'PENDING';
+            else githubAccessStatus = 'NOT_INVITED';
+          }
+          return { ...m, githubAccessStatus };
+        });
+
+        return {
+          ...r,
+          githubRepoId: r.githubRepoId ? r.githubRepoId.toString() : null,
+          inviteUrl: `https://github.com/${owner}/${repoName}/invitations`,
+          group: r.group ? { ...r.group, members: membersWithStatus } : undefined,
+        };
+      })
+    );
 
     return NextResponse.json({ repos: safeRepos });
   } catch (error: any) {
@@ -164,6 +188,7 @@ export async function POST(req: NextRequest) {
         try {
           const [owner, repoName] = group.repository.fullName.split('/');
           await addRepoCollaborator(owner, repoName, targetUser.githubUsername);
+          invalidateAccessCache(owner, repoName);
           collabNote = ` & GitHub collaborator invite sent to @${targetUser.githubUsername}!`;
         } catch (ghErr: any) {
           collabNote = ` (Note: GitHub invite failed: ${ghErr.message})`;
@@ -195,6 +220,7 @@ export async function POST(req: NextRequest) {
         try {
           const [owner, repoName] = group.repository.fullName.split('/');
           await removeRepoCollaborator(owner, repoName, targetUser.githubUsername);
+          invalidateAccessCache(owner, repoName);
         } catch {
           // ignore if not a collaborator
         }
@@ -210,6 +236,37 @@ export async function POST(req: NextRequest) {
       });
 
       return NextResponse.json({ message: 'User removed from repository team successfully!' });
+    } else if (action === 'RESEND_INVITE') {
+      const group = await prisma.fypGroup.findUnique({
+        where: { id: groupId },
+        include: { repository: true },
+      });
+      const targetUser = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, name: true, githubUsername: true },
+      });
+      if (!targetUser?.githubUsername) {
+        return NextResponse.json({ error: `${targetUser?.name || 'User'} does not have a GitHub username linked yet.` }, { status: 400 });
+      }
+      if (!group?.repository) {
+        return NextResponse.json({ error: 'Repository not found for this group' }, { status: 404 });
+      }
+      const [owner, repoName] = group.repository.fullName.split('/');
+      await addRepoCollaborator(owner, repoName, targetUser.githubUsername);
+      invalidateAccessCache(owner, repoName);
+
+      await prisma.notification.create({
+        data: {
+          userId: targetUser.id,
+          title: 'GitHub Collaborator Invite Sent',
+          message: `Accept your invite to ${group.repository.fullName} at https://github.com/${owner}/${repoName}/invitations to push code from VS Code.`,
+          type: 'INFO',
+        },
+      });
+
+      return NextResponse.json({
+        message: `GitHub collaborator invite sent to @${targetUser.githubUsername}! Student must accept it on github.com.`,
+      });
     }
 
     return NextResponse.json({ error: 'Invalid action' }, { status: 400 });

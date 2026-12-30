@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: List defense schedules & panel scores
@@ -43,8 +43,8 @@ export async function GET(req: NextRequest) {
 // POST: Schedule a defense (Coordinator/Admin or Supervisor)
 export async function POST(req: NextRequest) {
   const session = getSessionFromRequest(req);
-  if (!session || (session.role !== 'UNI_HEAD' && session.role !== 'SUPERVISOR')) {
-    return NextResponse.json({ error: 'Only Coordinator/Admin or Supervisor can schedule defenses' }, { status: 403 });
+  if (!session || !isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Only Coordinator/Admin, FYP Head, or Supervisor can schedule defenses' }, { status: 403 });
   }
 
   try {

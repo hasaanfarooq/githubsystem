@@ -70,9 +70,9 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Notify supervisors & uni heads
+    // Notify supervisors, FYP heads, admins & panel members
     const reviewers = await prisma.user.findMany({
-      where: { role: { in: ['SUPERVISOR', 'UNI_HEAD', 'PANEL_MEMBER'] } },
+      where: { role: { in: ['SUPERVISOR', 'UNI_HEAD', 'FYP_HEAD', 'ADMIN', 'PANEL_MEMBER'] } },
       select: { id: true },
     });
     if (reviewers.length > 0) {

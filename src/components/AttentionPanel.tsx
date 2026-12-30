@@ -7,8 +7,11 @@ import {
   CheckCircle2,
   ChevronDown,
   Circle,
+  ExternalLink,
   FileText,
   GitBranch,
+  Plus,
+  Trash2,
   UserX,
   X,
 } from 'lucide-react';
@@ -33,20 +36,31 @@ const TONE: Record<AttentionItem['tone'], string> = {
 const daysSince = (iso?: string | null) =>
   iso ? Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000) : Infinity;
 
-/** Staff: things that need action right now, computed from live data. */
+/** Staff: things that need action right now, computed from live data, plus quick Deadline Manager for FYP Head/Admin. */
 export function AttentionPanel({
   analytics,
   milestones,
   usersList,
+  isAdmin = false,
   onGo,
+  onMilestonesChanged,
+  onNotify,
 }: {
   analytics: Array<{ groupName: string; totalCommits: number; lastActivity: string }>;
-  milestones: Array<{ id: string; title: string; deadline: string }>;
-  usersList: Array<{ role: string; groupId?: string | null; supervisorId?: string | null }>;
+  milestones: Array<{ id: string; title: string; deadline: string; phase?: string }>;
+  usersList: Array<{ role: string; groupId?: string | null; supervisorId?: string | null; githubUsername?: string | null }>;
+  isAdmin?: boolean;
   onGo: (tab: Tab) => void;
+  onMilestonesChanged?: () => void;
+  onNotify?: (msg: { text: string; type: 'success' | 'error' }) => void;
 }) {
   const [open, setOpen] = useState(true);
   const [hidden, setHidden] = useState(false);
+  const [showDeadlines, setShowDeadlines] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newDeadline, setNewDeadline] = useState('');
+  const [savingDeadline, setSavingDeadline] = useState(false);
+
   if (hidden) return null;
 
   const items: AttentionItem[] = [];
@@ -89,6 +103,17 @@ export function AttentionPanel({
       action: { label: 'Assign', tab: 'all_repos_mgmt' },
     });
   }
+  const noGithub = students.filter((u) => !u.githubUsername).length;
+  if (noGithub) {
+    items.push({
+      id: 'nogithub',
+      tone: 'blue',
+      icon: <GitBranch className="w-4 h-4" />,
+      title: `${noGithub} student${noGithub > 1 ? 's' : ''} without a GitHub username`,
+      detail: 'Commits cannot be matched to students until their GitHub handle is linked.',
+      action: isAdmin ? { label: 'Edit users', tab: 'manage_users' } : undefined,
+    });
+  }
   const noSup = students.filter((u) => !u.supervisorId).length;
   if (noSup) {
     items.push({
@@ -101,9 +126,48 @@ export function AttentionPanel({
     });
   }
 
+  const handleAddDeadline = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTitle.trim() || !newDeadline) return;
+    setSavingDeadline(true);
+    try {
+      const res = await fetch('/api/milestones', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: newTitle.trim(),
+          deadline: new Date(newDeadline).toISOString(),
+          phase: 'CUSTOM',
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to add deadline');
+      setNewTitle('');
+      setNewDeadline('');
+      onNotify?.({ text: `Deadline "${data.milestone.title}" added!`, type: 'success' });
+      onMilestonesChanged?.();
+    } catch (err: any) {
+      onNotify?.({ text: err.message, type: 'error' });
+    } finally {
+      setSavingDeadline(false);
+    }
+  };
+
+  const handleDeleteDeadline = async (id: string) => {
+    try {
+      const res = await fetch(`/api/milestones?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to remove deadline');
+      onNotify?.({ text: 'Deadline removed', type: 'success' });
+      onMilestonesChanged?.();
+    } catch (err: any) {
+      onNotify?.({ text: err.message, type: 'error' });
+    }
+  };
+
   return (
     <section className="bg-white/80 backdrop-blur-md border border-slate-200 rounded-2xl shadow-xs">
-      <div className="flex items-center justify-between px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <button
           type="button"
           onClick={() => setOpen(!open)}
@@ -125,17 +189,89 @@ export function AttentionPanel({
           </span>
           <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${open ? '' : '-rotate-90'}`} />
         </button>
-        <button
-          type="button"
-          onClick={() => setHidden(true)}
-          className="text-slate-400 hover:text-slate-700"
-          aria-label="Hide panel"
-        >
-          <X className="w-4 h-4" />
-        </button>
+
+        <div className="flex items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowDeadlines(!showDeadlines);
+                if (!open) setOpen(true);
+              }}
+              className="text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1"
+            >
+              <CalendarClock className="w-3.5 h-3.5 text-[#005596]" />
+              <span>{showDeadlines ? 'Close Deadlines' : `Deadlines (${milestones.length})`}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setHidden(true)}
+            className="text-slate-400 hover:text-slate-700"
+            aria-label="Hide panel"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
+
       {open && (
-        <div className="px-4 pb-4">
+        <div className="px-4 pb-4 space-y-3">
+          {showDeadlines && isAdmin && (
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="text-xs font-bold text-slate-800">Manage Project Deadlines</div>
+              <form onSubmit={handleAddDeadline} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  required
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="e.g. Proposal Defense, Mid-Term..."
+                  className="flex-1 min-w-[180px] bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-900"
+                />
+                <input
+                  type="date"
+                  required
+                  value={newDeadline}
+                  onChange={(e) => setNewDeadline(e.target.value)}
+                  className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-900"
+                />
+                <button
+                  type="submit"
+                  disabled={savingDeadline}
+                  className="px-3 py-1.5 rounded-lg bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold flex items-center gap-1 disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{savingDeadline ? 'Saving...' : 'Add'}</span>
+                </button>
+              </form>
+              {milestones.length === 0 ? (
+                <p className="text-xs text-slate-500">No active deadlines scheduled yet.</p>
+              ) : (
+                <div className="divide-y divide-slate-200 bg-white rounded-lg border border-slate-200">
+                  {milestones.map((m) => (
+                    <div key={m.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-bold text-slate-900">{m.title}</span>
+                        <span className="ml-2 text-slate-500">
+                          Due {new Date(m.deadline).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDeadline(m.id)}
+                        className="p-1 text-rose-600 hover:bg-rose-50 rounded"
+                        title="Remove deadline"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {items.length === 0 ? (
             <p className="text-sm text-slate-500">All caught up. Every project is active and nothing is due soon.</p>
           ) : (
@@ -166,32 +302,67 @@ export function AttentionPanel({
   );
 }
 
-/** Students: a step-by-step setup checklist based on their real account state. */
+/** Students: a step-by-step setup checklist with live GitHub username linking & invite acceptance status. */
 export function StudentSetupChecklist({
   hasGithub,
+  githubUsername,
+  githubAccessStatus,
+  githubInviteUrl,
   inGroup,
   hasRepo,
   hasCommits,
   cloneUrl,
   onGo,
+  onGithubLinked,
 }: {
   hasGithub: boolean;
+  githubUsername?: string | null;
+  githubAccessStatus?: 'ACCEPTED' | 'PENDING' | 'NOT_INVITED' | 'NO_USERNAME' | null;
+  githubInviteUrl?: string | null;
   inGroup: boolean;
   hasRepo: boolean;
   hasCommits: boolean;
   cloneUrl?: string;
   onGo: (tab: Tab) => void;
+  onGithubLinked?: (msg: { text: string; type: 'success' | 'error' }) => void;
 }) {
+  const [handleInput, setHandleInput] = useState(githubUsername || '');
+  const [savingGh, setSavingGh] = useState(false);
+
+  const inviteAccepted = hasRepo && (githubAccessStatus === 'ACCEPTED' || (githubAccessStatus == null && hasGithub));
+
   const steps = [
-    { done: hasGithub, label: 'Link your GitHub username', hint: 'Needed so your commits are credited to you.' },
-    { done: inGroup, label: 'Join or create an FYP group', hint: 'Ask your FYP Head or create one.', tab: 'team_group' },
     {
-      done: hasRepo,
-      label: 'Accept the GitHub repository invite',
-      hint: 'Check your email or github.com/notifications and click Accept.',
-      tab: 'my_repo',
+      key: 'github',
+      done: hasGithub,
+      label: hasGithub ? `GitHub linked (@${githubUsername})` : 'Link your GitHub username',
+      hint: 'Required so your commits count toward your individual score and collaborator invite is sent.',
     },
     {
+      key: 'group',
+      done: inGroup,
+      label: 'Join or create an FYP group',
+      hint: 'Ask your FYP Head or create one in FYP Group.',
+      tab: 'team_group',
+    },
+    {
+      key: 'invite',
+      done: inviteAccepted,
+      label:
+        githubAccessStatus === 'PENDING'
+          ? 'Accept pending GitHub repository invite'
+          : 'Accept the GitHub repository invite',
+      hint:
+        githubAccessStatus === 'PENDING'
+          ? 'Your invite is waiting! Click Accept on GitHub to unlock VS Code git push.'
+          : githubAccessStatus === 'NOT_INVITED'
+          ? 'Ask your supervisor or FYP Head to click "Send Invite" on your repo.'
+          : 'Check your email or github.com/notifications and click Accept.',
+      externalUrl: githubInviteUrl || undefined,
+      tab: !githubInviteUrl ? 'my_repo' : undefined,
+    },
+    {
+      key: 'commit',
       done: hasCommits,
       label: 'Push your first commit',
       hint: cloneUrl ? `git clone ${cloneUrl}` : 'Clone the repo in VS Code and push.',
@@ -200,6 +371,26 @@ export function StudentSetupChecklist({
   ];
   const doneCount = steps.filter((s) => s.done).length;
   if (doneCount === steps.length) return null;
+
+  const handleLinkGithub = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!handleInput.trim()) return;
+    setSavingGh(true);
+    try {
+      const res = await fetch('/api/auth/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ githubUsername: handleInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to link GitHub username');
+      onGithubLinked?.({ text: data.message, type: 'success' });
+    } catch (err: any) {
+      onGithubLinked?.({ text: err.message, type: 'error' });
+    } finally {
+      setSavingGh(false);
+    }
+  };
 
   return (
     <section className="bg-white/80 backdrop-blur-md border border-slate-200 rounded-2xl shadow-xs p-4 space-y-3">
@@ -215,7 +406,7 @@ export function StudentSetupChecklist({
       <ol className="grid grid-cols-1 md:grid-cols-2 gap-2">
         {steps.map((s, i) => (
           <li
-            key={i}
+            key={s.key}
             className={`flex items-start gap-3 p-3 rounded-xl border ${
               s.done ? 'bg-emerald-50 border-emerald-200' : 'bg-white border-slate-200'
             }`}
@@ -225,13 +416,43 @@ export function StudentSetupChecklist({
             ) : (
               <Circle className="w-5 h-5 text-slate-300 shrink-0" />
             )}
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-0 space-y-1.5">
               <div className={`text-sm font-semibold ${s.done ? 'text-emerald-900 line-through' : 'text-slate-900'}`}>
                 {i + 1}. {s.label}
               </div>
               {!s.done && <div className="text-xs text-slate-500 break-all">{s.hint}</div>}
+              {!s.done && s.key === 'github' && (
+                <form onSubmit={handleLinkGithub} className="flex items-center gap-1.5 pt-1">
+                  <input
+                    type="text"
+                    required
+                    value={handleInput}
+                    onChange={(e) => setHandleInput(e.target.value)}
+                    placeholder="Your GitHub username"
+                    className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs text-slate-900"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingGh}
+                    className="shrink-0 text-xs font-bold px-2.5 py-1 rounded-lg bg-[#002147] text-white hover:bg-[#003366] disabled:opacity-50"
+                  >
+                    {savingGh ? 'Linking...' : 'Link'}
+                  </button>
+                </form>
+              )}
             </div>
-            {!s.done && s.tab && (
+            {!s.done && s.externalUrl && (
+              <a
+                href={s.externalUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="shrink-0 text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-500 text-white hover:bg-amber-600 inline-flex items-center gap-1"
+              >
+                <span>Accept</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            {!s.done && !s.externalUrl && s.tab && (
               <button
                 type="button"
                 onClick={() => onGo(s.tab!)}
@@ -263,4 +484,70 @@ export function downloadCsv(filename: string, rows: Array<Record<string, unknown
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/** Open a styled print-to-PDF evaluation report for defense / supervisor review. */
+export function exportPdfReport(
+  title: string,
+  subtitle: string,
+  rows: Array<Record<string, unknown>>
+) {
+  if (!rows.length) return;
+  const headers = Object.keys(rows[0]);
+  const escHtml = (v: unknown) =>
+    String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escHtml(title)}</title>
+  <style>
+    body { font-family: 'Segoe UI', system-ui, sans-serif; color: #0f172a; margin: 28px; }
+    header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid #002147; padding-bottom: 12px; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 20px; color: #002147; }
+    p { margin: 4px 0 0; font-size: 12px; color: #475569; }
+    .meta { text-align: right; font-size: 11px; color: #64748b; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th { background: #002147; color: #fff; text-align: left; padding: 8px 10px; font-weight: 700; }
+    td { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; }
+    tr:nth-child(even) td { background: #f8fafc; }
+    @media print { body { margin: 12mm; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Iqra University — ${escHtml(title)}</h1>
+      <p>${escHtml(subtitle)}</p>
+    </div>
+    <div class="meta">
+      <div>Generated: ${escHtml(new Date().toLocaleString())}</div>
+      <div>Total Rows: ${rows.length}</div>
+    </div>
+  </header>
+  <table>
+    <thead><tr>${headers.map((h) => `<th>${escHtml(h)}</th>`).join('')}</tr></thead>
+    <tbody>
+      ${rows
+        .map(
+          (r) =>
+            `<tr>${headers.map((h) => `<td>${escHtml(r[h])}</td>`).join('')}</tr>`
+        )
+        .join('')}
+    </tbody>
+  </table>
+  <script>window.onload = () => { window.print(); };</script>
+</body>
+</html>`;
+
+  const w = window.open('', '_blank', 'width=980,height=720');
+  if (!w) return;
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
 }

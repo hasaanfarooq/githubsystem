@@ -52,7 +52,8 @@ import CohortRetention from '@/components/CohortRetention';
 import ActivityTimeline from '@/components/ActivityTimeline';
 import Leaderboard3D from '@/components/Leaderboard3D';
 import RadialPulseLoader from '@/components/ui/loading-animation';
-import { AttentionPanel, StudentSetupChecklist, downloadCsv } from '@/components/AttentionPanel';
+import { AttentionPanel, StudentSetupChecklist, downloadCsv, exportPdfReport } from '@/components/AttentionPanel';
+import ConfirmDialog from '@/components/ConfirmDialog';
 import {
   XAxis,
   YAxis,
@@ -72,6 +73,8 @@ interface User {
   email: string;
   rollNumber?: string | null;
   githubUsername?: string | null;
+  githubAccessStatus?: 'ACCEPTED' | 'PENDING' | 'NOT_INVITED' | 'NO_USERNAME' | null;
+  githubInviteUrl?: string | null;
   role: 'FYP_MEMBER' | 'SUPERVISOR' | 'UNI_HEAD' | 'ADMIN' | 'FYP_HEAD' | 'PANEL_MEMBER';
   groupId?: string | null;
   group?: FypGroup | null;
@@ -97,12 +100,20 @@ interface Repository {
   isLocked: boolean;
   createdAt: string;
   updatedAt: string;
+  inviteUrl?: string;
   group?: {
     id: string;
     name: string;
     session?: string;
     leader: { id: string; name: string; email: string };
-    members: Array<{ id: string; name: string; email: string; supervisorId?: string | null }>;
+    members: Array<{
+      id: string;
+      name: string;
+      email: string;
+      githubUsername?: string | null;
+      githubAccessStatus?: 'ACCEPTED' | 'PENDING' | 'NOT_INVITED' | 'NO_USERNAME';
+      supervisorId?: string | null;
+    }>;
   };
 }
 
@@ -152,9 +163,9 @@ interface GroupAnalytics {
   htmlUrl: string;
   cloneUrl: string;
   isLocked: boolean;
-  members: Array<{ id: string; name: string; email: string }>;
+  members: Array<{ id: string; name: string; email: string; githubUsername?: string | null }>;
   totalCommits: number;
-  contributions: Array<{ name: string; count: number; percentage: number }>;
+  contributions: Array<{ id?: string; name: string; githubUsername?: string | null; count: number; percentage: number; linked?: boolean }>;
   recentCommits: Array<{
     sha: string;
     message: string;
@@ -223,7 +234,20 @@ export default function DashboardPage() {
   const [commitMessage, setCommitMessage] = useState('feat: complete project milestone');
   const [commitContent, setCommitContent] = useState('// FYP Code Submission\nconsole.log("FYP milestone completed!");\n');
   const [isPushingCommit, setIsPushingCommit] = useState(false);
-  const [feedbackMsg, setFeedbackMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<{
+    text: string;
+    type: 'success' | 'error';
+    undoLabel?: string;
+    onUndo?: () => void;
+  } | null>(null);
+  const [confirmModal, setConfirmModal] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    onConfirm: () => void;
+  } | null>(null);
+  const pendingUndoTimerRef = useRef<number | null>(null);
+  const filtersHydratedRef = useRef(false);
   const [copiedClone, setCopiedClone] = useState(false);
 
   // Milestone Creation & Grading States
@@ -281,8 +305,70 @@ export default function DashboardPage() {
   const router = useRouter();
 
   useEffect(() => {
-    fetchSessionAndData();
+    // Restore persisted filter & sort settings before fetching
+    let initSession = 'ALL';
+    let initSort: 'desc' | 'asc' = 'desc';
+    try {
+      const raw = localStorage.getItem('iu_fyp_filters_v1');
+      if (raw) {
+        const saved = JSON.parse(raw);
+        if (saved.sessionFilter) {
+          initSession = saved.sessionFilter;
+          setSessionFilter(saved.sessionFilter);
+        }
+        if (saved.sortOrder === 'asc' || saved.sortOrder === 'desc') {
+          initSort = saved.sortOrder;
+          setSortOrder(saved.sortOrder);
+        }
+        if (saved.userRoleFilter) setUserRoleFilter(saved.userRoleFilter);
+        if (saved.userSessionFilter) setUserSessionFilter(saved.userSessionFilter);
+        if (saved.userSortBy) setUserSortBy(saved.userSortBy);
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      filtersHydratedRef.current = true;
+    }
+    fetchSessionAndData(initSession, initSort);
   }, []);
+
+  // Persist filters & sort selections across page reloads
+  useEffect(() => {
+    if (!filtersHydratedRef.current) return;
+    try {
+      localStorage.setItem(
+        'iu_fyp_filters_v1',
+        JSON.stringify({ sessionFilter, sortOrder, userRoleFilter, userSessionFilter, userSortBy })
+      );
+    } catch {
+      // ignore quota/private mode errors
+    }
+  }, [sessionFilter, sortOrder, userRoleFilter, userSessionFilter, userSortBy]);
+
+  const scheduleUndoableAction = (pendingText: string, execute: () => Promise<void>) => {
+    if (pendingUndoTimerRef.current) {
+      window.clearTimeout(pendingUndoTimerRef.current);
+      pendingUndoTimerRef.current = null;
+    }
+    const timer = window.setTimeout(async () => {
+      pendingUndoTimerRef.current = null;
+      await execute();
+    }, 5000);
+    pendingUndoTimerRef.current = timer;
+
+    setFeedbackMsg({
+      text: `${pendingText} (5s to undo)`,
+      type: 'success',
+      undoLabel: 'Undo',
+      onUndo: () => {
+        if (pendingUndoTimerRef.current) {
+          window.clearTimeout(pendingUndoTimerRef.current);
+          pendingUndoTimerRef.current = null;
+        }
+        setFeedbackMsg({ text: 'Action cancelled — nothing was deleted.', type: 'success' });
+      },
+    });
+  };
 
   // Ctrl+K / Cmd+K focuses the global search; Escape clears it
   useEffect(() => {
@@ -305,14 +391,15 @@ export default function DashboardPage() {
     setUserSearch(globalSearch);
   }, [globalSearch]);
 
-  // Toasts auto-dismiss (errors stay a little longer)
+  // Toasts auto-dismiss (Undo toasts & errors stay slightly longer)
   useEffect(() => {
     if (!feedbackMsg) return;
-    const t = window.setTimeout(() => setFeedbackMsg(null), feedbackMsg.type === 'error' ? 7000 : 4000);
+    const ms = feedbackMsg.onUndo ? 5500 : feedbackMsg.type === 'error' ? 7000 : 4000;
+    const t = window.setTimeout(() => setFeedbackMsg(null), ms);
     return () => window.clearTimeout(t);
   }, [feedbackMsg]);
 
-  const fetchSessionAndData = async () => {
+  const fetchSessionAndData = async (initSession = sessionFilter, initSort = sortOrder) => {
     try {
       setLoading(true);
       const res = await fetch('/api/auth/me');
@@ -327,7 +414,7 @@ export default function DashboardPage() {
       const urlTab = new URLSearchParams(window.location.search).get('tab') as any;
       if (urlTab) {
         setActiveTab(urlTab);
-      } else if (data.user.role === 'SUPERVISOR' || data.user.role === 'UNI_HEAD') {
+      } else if (['SUPERVISOR', 'UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(data.user.role)) {
         setActiveTab('all_repos_mgmt');
       } else if (data.user.role === 'PANEL_MEMBER') {
         setActiveTab('defenses');
@@ -341,11 +428,10 @@ export default function DashboardPage() {
       const tasks: Promise<any>[] = [
         loadGroupData(),
         loadMilestones(),
-        loadMeetings(),
         loadNotifications(),
       ];
       if (['SUPERVISOR', 'UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(data.user.role)) {
-        tasks.push(loadAnalytics(), loadUsers(), loadAllAdminRepos());
+        tasks.push(loadAnalytics(), loadUsers(), loadAllAdminRepos(initSession, initSort));
       }
       await Promise.all(tasks);
     } catch {
@@ -400,9 +486,9 @@ export default function DashboardPage() {
     }
   };
 
-  const loadAnalytics = async () => {
+  const loadAnalytics = async (forceRefresh = false) => {
     try {
-      const res = await fetch('/api/supervisor/analytics');
+      const res = await fetch(forceRefresh ? '/api/supervisor/analytics?refresh=1' : '/api/supervisor/analytics');
       if (res.ok) {
         const data = await res.json();
         setAnalytics(data.analytics || []);
@@ -474,7 +560,7 @@ export default function DashboardPage() {
     }
   };
 
-  const handleToggleRepoLock = async (repoId: string, currentStatus: boolean) => {
+  const handleToggleRepoLock = async (repoId: string, currentStatus: boolean, skipUndo = false) => {
     try {
       const res = await fetch('/api/admin/repos', {
         method: 'PATCH',
@@ -484,9 +570,34 @@ export default function DashboardPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      setFeedbackMsg({ text: data.message, type: 'success' });
+      setFeedbackMsg({
+        text: data.message,
+        type: 'success',
+        ...(skipUndo
+          ? {}
+          : {
+              undoLabel: 'Undo',
+              onUndo: () => handleToggleRepoLock(repoId, !currentStatus, true),
+            }),
+      });
       await loadAllAdminRepos();
       await loadGroupData();
+    } catch (err: any) {
+      setFeedbackMsg({ text: err.message, type: 'error' });
+    }
+  };
+
+  const handleResendInvite = async (groupId: string, userId: string) => {
+    try {
+      const res = await fetch('/api/admin/repos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ groupId, userId, action: 'RESEND_INVITE' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setFeedbackMsg({ text: data.message, type: 'success' });
+      await loadAllAdminRepos();
     } catch (err: any) {
       setFeedbackMsg({ text: err.message, type: 'error' });
     }
@@ -513,41 +624,69 @@ export default function DashboardPage() {
     }
   };
 
-  const handleRemoveUserFromRepo = async (groupId: string, userId: string) => {
-    if (!confirm('Are you sure you want to remove this user from this repository team?')) return;
-    try {
-      const res = await fetch('/api/admin/repos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ groupId, userId, action: 'REMOVE' }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+  const handleRemoveUserFromRepo = (groupId: string, userId: string) => {
+    setConfirmModal({
+      title: 'Remove Member from Team',
+      message: 'Remove this student from the repository team and revoke their GitHub collaborator access?',
+      confirmLabel: 'Remove Member',
+      onConfirm: async () => {
+        setConfirmModal(null);
+        try {
+          const res = await fetch('/api/admin/repos', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ groupId, userId, action: 'REMOVE' }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error);
 
-      setFeedbackMsg({ text: data.message, type: 'success' });
-      await loadAllAdminRepos();
-      await loadUsers();
-    } catch (err: any) {
-      setFeedbackMsg({ text: err.message, type: 'error' });
-    }
+          setFeedbackMsg({
+            text: data.message,
+            type: 'success',
+            undoLabel: 'Undo',
+            onUndo: async () => {
+              const undoRes = await fetch('/api/admin/repos', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ groupId, userId, action: 'ADD' }),
+              });
+              if (undoRes.ok) {
+                setFeedbackMsg({ text: 'Member restored to repository team.', type: 'success' });
+                await loadAllAdminRepos();
+                await loadUsers();
+              }
+            },
+          });
+          await loadAllAdminRepos();
+          await loadUsers();
+        } catch (err: any) {
+          setFeedbackMsg({ text: err.message, type: 'error' });
+        }
+      },
+    });
   };
 
-  const handleDeleteRepoPermanent = async (repoId: string, repoName: string) => {
-    if (!confirm(`Are you sure you want to permanently delete repository "${repoName}" from GitHub and Database?`)) {
-      return;
-    }
-
-    try {
-      const res = await fetch(`/api/repos/${repoId}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-
-      setFeedbackMsg({ text: 'Repository deleted successfully from GitHub and Database', type: 'success' });
-      await loadAllAdminRepos();
-      await loadGroupData();
-    } catch (err: any) {
-      setFeedbackMsg({ text: err.message, type: 'error' });
-    }
+  const handleDeleteRepoPermanent = (repoId: string, repoName: string) => {
+    setConfirmModal({
+      title: 'Delete Repository',
+      message: `Permanently delete "${repoName}" from GitHub and the database? You will have 5 seconds to undo after confirming.`,
+      confirmLabel: 'Delete Repo',
+      onConfirm: () => {
+        setConfirmModal(null);
+        scheduleUndoableAction(`Deleting "${repoName}"…`, async () => {
+          try {
+            const res = await fetch(`/api/repos/${repoId}`, { method: 'DELETE' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            setFeedbackMsg({ text: 'Repository deleted successfully from GitHub and Database', type: 'success' });
+            await loadAllAdminRepos();
+            await loadGroupData();
+          } catch (err: any) {
+            setFeedbackMsg({ text: err.message, type: 'error' });
+          }
+        });
+      },
+    });
   };
 
   const handleCreateGroupWithRepo = async (e: React.FormEvent) => {
@@ -729,20 +868,27 @@ export default function DashboardPage() {
     }
   };
 
-  const handleDeleteUser = async (userId: string, userName: string) => {
-    if (!confirm(`Are you sure you want to delete user account "${userName}"?`)) return;
-
-    try {
-      const res = await fetch(`/api/users?id=${userId}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-
-      setFeedbackMsg({ text: 'User deleted successfully', type: 'success' });
-      await loadUsers();
-      await loadAllAdminRepos();
-    } catch (err: any) {
-      setFeedbackMsg({ text: err.message, type: 'error' });
-    }
+  const handleDeleteUser = (userId: string, userName: string) => {
+    setConfirmModal({
+      title: 'Delete User Account',
+      message: `Delete account "${userName}"? You will have 5 seconds to undo after confirming.`,
+      confirmLabel: 'Delete User',
+      onConfirm: () => {
+        setConfirmModal(null);
+        scheduleUndoableAction(`Deleting "${userName}"…`, async () => {
+          try {
+            const res = await fetch(`/api/users?id=${userId}`, { method: 'DELETE' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error);
+            setFeedbackMsg({ text: 'User deleted successfully', type: 'success' });
+            await loadUsers();
+            await loadAllAdminRepos();
+          } catch (err: any) {
+            setFeedbackMsg({ text: err.message, type: 'error' });
+          }
+        });
+      },
+    });
   };
 
   const handleCopyClone = (url: string) => {
@@ -1051,17 +1197,31 @@ export default function DashboardPage() {
               analytics={analytics}
               milestones={milestones}
               usersList={usersList}
+              isAdmin={['UNI_HEAD', 'ADMIN', 'FYP_HEAD'].includes(currentUser.role)}
               onGo={(t) => switchTab(t as typeof activeTab)}
+              onMilestonesChanged={loadMilestones}
+              onNotify={(msg) => setFeedbackMsg(msg)}
             />
           )}
           {currentUser?.role === 'FYP_MEMBER' && (
             <StudentSetupChecklist
               hasGithub={!!currentUser.githubUsername}
+              githubUsername={currentUser.githubUsername}
+              githubAccessStatus={currentUser.githubAccessStatus}
+              githubInviteUrl={currentUser.githubInviteUrl}
               inGroup={!!groupData}
               hasRepo={!!selectedRepo}
               hasCommits={commits.length > 1}
               cloneUrl={selectedRepo?.cloneUrl}
               onGo={(t) => switchTab(t as typeof activeTab)}
+              onGithubLinked={async (msg) => {
+                setFeedbackMsg(msg);
+                const meRes = await fetch('/api/auth/me');
+                if (meRes.ok) {
+                  const meData = await meRes.json();
+                  setCurrentUser(meData.user);
+                }
+              }}
             />
           )}
 
@@ -1069,7 +1229,7 @@ export default function DashboardPage() {
             <div
               role="status"
               aria-live="polite"
-              className={`fixed bottom-6 right-6 z-[100] max-w-sm p-3.5 rounded-xl border flex items-start gap-3 text-sm shadow-lg backdrop-blur-md animate-in slide-in-from-bottom-4 fade-in ${
+              className={`fixed bottom-6 right-6 z-[100] max-w-md p-3.5 rounded-xl border flex items-center gap-3 text-sm shadow-lg backdrop-blur-md animate-in slide-in-from-bottom-4 fade-in ${
                 feedbackMsg.type === 'success'
                   ? 'bg-white/95 border-emerald-200 text-emerald-900'
                   : 'bg-white/95 border-rose-200 text-rose-800'
@@ -1081,6 +1241,15 @@ export default function DashboardPage() {
                 <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
               )}
               <span className="font-semibold flex-1">{feedbackMsg.text}</span>
+              {feedbackMsg.onUndo && (
+                <button
+                  type="button"
+                  onClick={feedbackMsg.onUndo}
+                  className="px-2.5 py-1 rounded-lg bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold shrink-0"
+                >
+                  {feedbackMsg.undoLabel || 'Undo'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setFeedbackMsg(null)}
@@ -1156,21 +1325,31 @@ export default function DashboardPage() {
                       </button>
                       {selectedRepoIds.length > 0 && (
                         <button
-                          onClick={async () => {
-                            if (!confirm(`Permanently delete ${selectedRepoIds.length} selected repository(ies) from GitHub & DB?`)) return;
-                            const res = await fetch('/api/admin/repos', {
-                              method: 'DELETE',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ repoIds: selectedRepoIds }),
+                          onClick={() => {
+                            const idsToDelete = [...selectedRepoIds];
+                            setConfirmModal({
+                              title: 'Mass Delete Repositories',
+                              message: `Permanently delete ${idsToDelete.length} selected repository(ies) from GitHub and the database? You will have 5 seconds to undo.`,
+                              confirmLabel: `Delete ${idsToDelete.length} Repo(s)`,
+                              onConfirm: () => {
+                                setConfirmModal(null);
+                                scheduleUndoableAction(`Deleting ${idsToDelete.length} repository(ies)…`, async () => {
+                                  const res = await fetch('/api/admin/repos', {
+                                    method: 'DELETE',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ repoIds: idsToDelete }),
+                                  });
+                                  const data = await res.json();
+                                  if (res.ok) {
+                                    setFeedbackMsg({ text: data.message, type: 'success' });
+                                    setSelectedRepoIds([]);
+                                    loadAllAdminRepos(sessionFilter, sortOrder);
+                                  } else {
+                                    setFeedbackMsg({ text: data.error, type: 'error' });
+                                  }
+                                });
+                              },
                             });
-                            const data = await res.json();
-                            if (res.ok) {
-                              setFeedbackMsg({ text: data.message, type: 'success' });
-                              setSelectedRepoIds([]);
-                              loadAllAdminRepos(sessionFilter, sortOrder);
-                            } else {
-                              setFeedbackMsg({ text: data.error, type: 'error' });
-                            }
                           }}
                           className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1"
                         >
@@ -1305,8 +1484,8 @@ export default function DashboardPage() {
                             <span>GitHub</span>
                           </a>
 
-                          {/* Uni Head Permanent Deletion Authority */}
-                          {currentUser?.role === 'UNI_HEAD' && (
+                          {/* FYP Head / Admin Permanent Deletion Authority */}
+                          {['UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(currentUser?.role || '') && (
                             <PaperShredButton
                               onClick={() => handleDeleteRepoPermanent(repo.id, repo.name)}
                               label="Delete"
@@ -1370,24 +1549,63 @@ export default function DashboardPage() {
                           </div>
                         </div>
 
-                        {/* Member Roster with Remove Action */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
+                        {/* Member Roster with GitHub Access Status & Remove Action */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                           {repo.group?.members.map((m) => (
                             <div
                               key={m.id}
-                              className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-xs"
+                              className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col justify-between gap-1.5 text-xs"
                             >
-                              <div className="truncate">
-                                <span className="font-bold text-slate-900 block truncate">{m.name}</span>
-                                <span className="text-[10px] text-slate-500 truncate">{m.email}</span>
+                              <div className="flex items-start justify-between gap-1">
+                                <div className="truncate">
+                                  <span className="font-bold text-slate-900 block truncate">{m.name}</span>
+                                  <span className="text-[10px] text-slate-500 truncate block">{m.email}</span>
+                                </div>
+                                <button
+                                  onClick={() => handleRemoveUserFromRepo(repo.group!.id, m.id)}
+                                  title="Remove user from this repo"
+                                  className="p-1 hover:bg-rose-100 text-rose-600 rounded transition shrink-0"
+                                >
+                                  <UserMinus className="w-3.5 h-3.5" />
+                                </button>
                               </div>
-                              <button
-                                onClick={() => handleRemoveUserFromRepo(repo.group!.id, m.id)}
-                                title="Remove user from this repo"
-                                className="p-1 hover:bg-rose-100 text-rose-600 rounded transition shrink-0 ml-1"
-                              >
-                                <UserMinus className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/70">
+                                {m.githubAccessStatus === 'ACCEPTED' ? (
+                                  <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded truncate">
+                                    Push Ready (@{m.githubUsername})
+                                  </span>
+                                ) : m.githubAccessStatus === 'PENDING' ? (
+                                  <>
+                                    <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded truncate">
+                                      Invite Pending
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResendInvite(repo.group!.id, m.id)}
+                                      className="text-[10px] font-bold text-[#005596] hover:underline shrink-0"
+                                    >
+                                      Resend
+                                    </button>
+                                  </>
+                                ) : m.githubAccessStatus === 'NOT_INVITED' ? (
+                                  <>
+                                    <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded truncate">
+                                      Not Invited
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResendInvite(repo.group!.id, m.id)}
+                                      className="text-[10px] font-bold text-[#005596] hover:underline shrink-0"
+                                    >
+                                      Send Invite
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded truncate">
+                                    No GitHub linked
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -1695,7 +1913,7 @@ export default function DashboardPage() {
                           </span>
                         </div>
 
-                        {(currentUser?.role === 'SUPERVISOR' || currentUser?.role === 'UNI_HEAD') && (
+                        {['SUPERVISOR', 'UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(currentUser?.role || '') && (
                           <button
                             onClick={() => {
                               setGradingMilestoneId(m.id);
@@ -1764,7 +1982,7 @@ export default function DashboardPage() {
                               )}
 
                               {/* Internal Notes: Visible only to Supervisor & Uni Head */}
-                              {grade.internalNotes && (currentUser?.role === 'SUPERVISOR' || currentUser?.role === 'UNI_HEAD') && (
+                              {grade.internalNotes && ['SUPERVISOR', 'UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(currentUser?.role || '') && (
                                 <p className="text-[11px] text-amber-900 bg-amber-50 p-2 rounded border border-amber-200">
                                   <strong>Confidential Department Notes:</strong> {grade.internalNotes}
                                 </p>
@@ -1938,7 +2156,32 @@ export default function DashboardPage() {
                   <span>Export CSV</span>
                 </button>
                 <button
-                  onClick={loadAnalytics}
+                  onClick={() =>
+                    exportPdfReport(
+                      'Group Analytics & Contribution Breakdown',
+                      'Individual commit attribution and repository activity report.',
+                      analytics.flatMap((a) =>
+                        a.contributions.map((c) => ({
+                          Project: a.groupName,
+                          Repository: a.fullName,
+                          Status: a.isLocked ? 'Frozen' : 'Active',
+                          Contributor: c.name,
+                          GitHub: c.githubUsername ? `@${c.githubUsername}` : 'Not linked',
+                          Commits: c.count,
+                          Share: `${c.percentage}%`,
+                          'Last Activity': a.lastActivity ? new Date(a.lastActivity).toLocaleDateString() : '—',
+                        }))
+                      )
+                    )
+                  }
+                  disabled={analytics.length === 0}
+                  className="px-3 py-1.5 rounded-lg bg-[#002147] hover:bg-[#003366] text-xs font-semibold text-white shadow-xs transition flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Export PDF</span>
+                </button>
+                <button
+                  onClick={() => loadAnalytics(true)}
                   className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 border border-slate-200 shadow-xs transition flex items-center gap-1.5"
                 >
                   <Activity className="w-3.5 h-3.5 text-cyan-700" />
@@ -2058,9 +2301,16 @@ export default function DashboardPage() {
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
                           <div className="space-y-2">
                             {item.contributions.map((c, idx) => (
-                              <div key={c.name} className="space-y-1">
-                                <div className="flex justify-between text-xs font-semibold text-slate-700">
-                                  <span>{c.name}</span>
+                              <div key={c.id || c.name} className="space-y-1">
+                                <div className="flex flex-wrap justify-between items-center gap-1 text-xs font-semibold text-slate-700">
+                                  <span className="flex items-center gap-1.5">
+                                    <span>{c.name}</span>
+                                    {c.linked !== false && !c.githubUsername && (
+                                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                        No GitHub linked
+                                      </span>
+                                    )}
+                                  </span>
                                   <span>{c.percentage}% ({c.count} commits)</span>
                                 </div>
                                 <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
@@ -2563,21 +2813,31 @@ export default function DashboardPage() {
                     </button>
                     {selectedUserIds.length > 0 && (
                       <button
-                        onClick={async () => {
-                          if (!confirm(`Delete ${selectedUserIds.length} selected user(s)?`)) return;
-                          const res = await fetch('/api/users', {
-                            method: 'PUT',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ userIds: selectedUserIds }),
+                        onClick={() => {
+                          const idsToDelete = [...selectedUserIds];
+                          setConfirmModal({
+                            title: 'Mass Delete Users',
+                            message: `Permanently delete ${idsToDelete.length} selected user account(s)? You will have 5 seconds to undo.`,
+                            confirmLabel: `Delete ${idsToDelete.length} User(s)`,
+                            onConfirm: () => {
+                              setConfirmModal(null);
+                              scheduleUndoableAction(`Deleting ${idsToDelete.length} user(s)…`, async () => {
+                                const res = await fetch('/api/users', {
+                                  method: 'PUT',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ userIds: idsToDelete }),
+                                });
+                                const data = await res.json();
+                                if (res.ok) {
+                                  setFeedbackMsg({ text: data.message, type: 'success' });
+                                  setSelectedUserIds([]);
+                                  loadUsers();
+                                } else {
+                                  setFeedbackMsg({ text: data.error, type: 'error' });
+                                }
+                              });
+                            },
                           });
-                          const data = await res.json();
-                          if (res.ok) {
-                            setFeedbackMsg({ text: data.message, type: 'success' });
-                            setSelectedUserIds([]);
-                            loadUsers();
-                          } else {
-                            setFeedbackMsg({ text: data.error, type: 'error' });
-                          }
                         }}
                         className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs flex items-center gap-1"
                       >
@@ -2669,6 +2929,14 @@ export default function DashboardPage() {
           )}
         </main>
       </div>
+      <ConfirmDialog
+        open={!!confirmModal}
+        title={confirmModal?.title || ''}
+        message={confirmModal?.message || ''}
+        confirmLabel={confirmModal?.confirmLabel}
+        onConfirm={() => confirmModal?.onConfirm()}
+        onCancel={() => setConfirmModal(null)}
+      />
     </div>
   );
 }

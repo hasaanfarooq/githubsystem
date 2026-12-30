@@ -43,7 +43,7 @@ import CohortRetention from '@/components/CohortRetention';
 import ActivityTimeline from '@/components/ActivityTimeline';
 import Leaderboard3D from '@/components/Leaderboard3D';
 import RadialPulseLoader from '@/components/ui/loading-animation';
-import { downloadCsv } from '@/components/AttentionPanel';
+import { downloadCsv, exportPdfReport } from '@/components/AttentionPanel';
 
 interface FypModulesProps {
   currentUser: {
@@ -158,7 +158,7 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
           setGroups(gData.groups || (gData.group ? [gData.group] : []));
         }
       } else if (activeSection === 'github_score') {
-        const res = await fetch('/api/github-score');
+        const res = await fetch(force ? '/api/github-score?refresh=1' : '/api/github-score');
         if (res.ok) setGithubScores((await res.json()).scores || []);
       }
     } finally {
@@ -530,7 +530,7 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="px-2 py-0.5 rounded bg-slate-200 font-bold text-[10px]">{r.status}</span>
-                    {(currentUser.role === 'SUPERVISOR' || currentUser.role === 'UNI_HEAD') && r.status === 'PENDING' && (
+                    {['SUPERVISOR', 'UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(currentUser.role) && r.status === 'PENDING' && (
                       <>
                         <button onClick={() => handleRespondSupRequest(r.id, 'ACCEPTED')} className="px-2.5 py-1 bg-emerald-600 text-white rounded font-semibold">
                           Accept
@@ -756,7 +756,7 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
           </p>
         </div>
 
-        {(currentUser.role === 'UNI_HEAD' || currentUser.role === 'SUPERVISOR') && (
+        {['UNI_HEAD', 'FYP_HEAD', 'ADMIN', 'SUPERVISOR'].includes(currentUser.role) && (
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-3">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-800 pb-2 border-b border-slate-100">
               <Calendar className="w-4 h-4 text-amber-700" />
@@ -896,7 +896,7 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
               </option>
             ))}
           </select>
-          <DiscoverButton onClick={loadSectionData} label="Refresh Scores" />
+          <DiscoverButton onClick={() => loadSectionData(true)} label="Refresh Scores" />
           <button
             type="button"
             disabled={githubScores.length === 0}
@@ -913,6 +913,7 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
                     'Recent Activity (/30)': s.recencyScore,
                     Status: s.gradeLabel,
                     Student: r.name || '',
+                    'GitHub Handle': r.githubUsername || 'Not linked',
                     'Roll No': r.rollNumber || '',
                     'Student Commits': r.commits ?? '',
                     'Student Share %': r.percentage ?? '',
@@ -923,6 +924,30 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
             className="px-3 py-2 rounded-full bg-white/80 border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-white disabled:opacity-50"
           >
             Export CSV
+          </button>
+          <button
+            type="button"
+            disabled={githubScores.length === 0}
+            onClick={() =>
+              exportPdfReport(
+                'GitHub Progress Score Report',
+                'Objective 0-100 progress scores and individual student commit attribution.',
+                githubScores.flatMap((s: any) =>
+                  (s.studentReports?.length ? s.studentReports : [{}]).map((r: any) => ({
+                    Project: s.groupName,
+                    Score: `${s.overallScore}/100`,
+                    Status: s.gradeLabel,
+                    Student: r.name || '—',
+                    GitHub: r.githubUsername ? `@${r.githubUsername}` : 'Not linked',
+                    Commits: r.commits ?? 0,
+                    Share: `${r.percentage ?? 0}%`,
+                  }))
+                )
+              )
+            }
+            className="px-3 py-2 rounded-full bg-[#002147] text-white text-xs font-semibold hover:bg-[#003366] disabled:opacity-50"
+          >
+            Export PDF
           </button>
         </div>
       </div>
@@ -1099,6 +1124,15 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
                         <div>
                           <span className="font-bold text-slate-900">{st.name}</span>
                           <span className="ml-2 text-[10px] text-slate-500 font-mono">{st.rollNumber}</span>
+                          {st.githubUsername ? (
+                            <span className="ml-2 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              @{st.githubUsername}
+                            </span>
+                          ) : (
+                            <span className="ml-2 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                              No GitHub linked
+                            </span>
+                          )}
                           <p className="text-[11px] text-slate-500">{st.email}</p>
                         </div>
                         <div className="flex items-center gap-3 text-right">
