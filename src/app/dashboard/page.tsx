@@ -246,6 +246,11 @@ export default function DashboardPage() {
     confirmLabel?: string;
     onConfirm: () => void;
   } | null>(null);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [savingPwd, setSavingPwd] = useState(false);
   const pendingUndoTimerRef = useRef<number | null>(null);
   const filtersHydratedRef = useRef(false);
   const [copiedClone, setCopiedClone] = useState(false);
@@ -1127,6 +1132,13 @@ export default function DashboardPage() {
                   {roleMeta.label}
                 </span>
               </div>
+              <button
+                onClick={() => setShowPasswordModal(true)}
+                title="Change Password"
+                className="p-2 rounded-lg text-slate-700 hover:bg-slate-100 border border-transparent hover:border-slate-200 transition"
+              >
+                <Lock className="w-4 h-4" />
+              </button>
               <button
                 onClick={handleLogout}
                 title="Sign Out"
@@ -2937,6 +2949,112 @@ export default function DashboardPage() {
         onConfirm={() => confirmModal?.onConfirm()}
         onCancel={() => setConfirmModal(null)}
       />
+
+      {showPasswordModal && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-slate-200 border-t-4 border-t-[#002147] rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#005596]" />
+                <span>Change Account Password</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowPasswordModal(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (newPwd.length < 8) {
+                  setFeedbackMsg({ text: 'New password must be at least 8 characters.', type: 'error' });
+                  return;
+                }
+                if (newPwd !== confirmPwd) {
+                  setFeedbackMsg({ text: 'New passwords do not match.', type: 'error' });
+                  return;
+                }
+                setSavingPwd(true);
+                try {
+                  const res = await fetch('/api/auth/me', {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ currentPassword: currentPwd, newPassword: newPwd }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok) throw new Error(data.error || 'Failed to update password');
+                  setFeedbackMsg({ text: data.message, type: 'success' });
+                  setCurrentPwd('');
+                  setNewPwd('');
+                  setConfirmPwd('');
+                  setShowPasswordModal(false);
+                } catch (err: any) {
+                  setFeedbackMsg({ text: err.message, type: 'error' });
+                } finally {
+                  setSavingPwd(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Current Password</label>
+                <input
+                  type="password"
+                  required
+                  value={currentPwd}
+                  onChange={(e) => setCurrentPwd(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">New Password (min 8 chars)</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Confirm New Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPwd}
+                  className="px-4 py-2 rounded-xl bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {savingPwd ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

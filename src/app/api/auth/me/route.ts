@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getVerifiedSession, comparePassword, hashPassword } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { addRepoCollaborator, getRepoAccessSnapshot, invalidateAccessCache } from '@/lib/github';
+import { checkRateLimit } from '@/lib/rateLimit';
 
 export async function GET(req: NextRequest) {
   try {
-    const session = getSessionFromRequest(req);
+    const session = await getVerifiedSession(req);
     if (!session) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
@@ -60,7 +61,6 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Safely serialize BigInt if present on repository
     const safeUser = {
       ...user,
       githubAccessStatus,
@@ -83,20 +83,59 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ user: safeUser });
   } catch (err: any) {
     console.error('Error in /api/auth/me:', err);
-    return NextResponse.json({ error: err?.message || 'Server error' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to load profile' }, { status: 500 });
   }
 }
 
-// PATCH: Allow logged-in user to link/update their own GitHub username & trigger repo invite
+// PATCH: Update own GitHub username OR change own password
 export async function PATCH(req: NextRequest) {
   try {
-    const session = getSessionFromRequest(req);
+    const session = await getVerifiedSession(req);
     if (!session) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const { githubUsername } = await req.json();
-    const cleaned = String(githubUsername || '')
+    if (!(await checkRateLimit(`me-patch:${session.userId}`, 10, 60_000))) {
+      return NextResponse.json({ error: 'Too many profile updates. Please try again in a minute.' }, { status: 429 });
+    }
+
+    const body = await req.json();
+
+    // Password change flow
+    if (body.currentPassword !== undefined || body.newPassword !== undefined) {
+      const currentPassword = String(body.currentPassword || '');
+      const newPassword = String(body.newPassword || '');
+      if (!currentPassword || newPassword.length < 8) {
+        return NextResponse.json(
+          { error: 'Current password and a new password (at least 8 characters) are required.' },
+          { status: 400 }
+        );
+      }
+
+      const dbUser = await prisma.user.findUnique({
+        where: { id: session.userId },
+        select: { passwordHash: true },
+      });
+      if (!dbUser) {
+        return NextResponse.json({ error: 'User not found' }, { status: 404 });
+      }
+
+      const ok = await comparePassword(currentPassword, dbUser.passwordHash);
+      if (!ok) {
+        return NextResponse.json({ error: 'Current password is incorrect.' }, { status: 400 });
+      }
+
+      const newHash = await hashPassword(newPassword);
+      await prisma.user.update({
+        where: { id: session.userId },
+        data: { passwordHash: newHash },
+      });
+
+      return NextResponse.json({ message: 'Password updated successfully!' });
+    }
+
+    // GitHub username linking flow
+    const cleaned = String(body.githubUsername || '')
       .trim()
       .replace(/^@+/, '');
 
@@ -122,8 +161,8 @@ export async function PATCH(req: NextRequest) {
         await addRepoCollaborator(owner, repoName, cleaned);
         invalidateAccessCache(owner, repoName);
         inviteNote = ` Collaborator invite sent to @${cleaned} — accept it on GitHub to enable VS Code pushes.`;
-      } catch (err: any) {
-        inviteNote = ` (Could not send GitHub invite automatically: ${err?.message || 'check username'})`;
+      } catch {
+        inviteNote = ' (Could not send GitHub invite automatically — check username spelling.)';
       }
     }
 
@@ -134,6 +173,6 @@ export async function PATCH(req: NextRequest) {
     });
   } catch (err: any) {
     console.error('PATCH /api/auth/me error:', err);
-    return NextResponse.json({ error: 'Failed to update GitHub username' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to update profile' }, { status: 500 });
   }
 }

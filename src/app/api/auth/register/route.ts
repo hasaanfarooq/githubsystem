@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { hashPassword, signToken } from '@/lib/auth';
 import { checkRateLimit } from '@/lib/rateLimit';
+import { getClientIp } from '@/lib/security';
 
 // POST: Self-registration for Students (FYP_MEMBER)
 export async function POST(req: NextRequest) {
   try {
-    const ip = (req.headers.get('x-forwarded-for') || 'local').split(',')[0].trim();
+    const ip = getClientIp(req);
     if (!(await checkRateLimit(`register:${ip}`, 5, 60_000))) {
       return NextResponse.json({ error: 'Too many registration attempts. Please try again in 1 minute.' }, { status: 429 });
     }
@@ -24,7 +25,7 @@ export async function POST(req: NextRequest) {
     const cleanEmail = email.toLowerCase().trim();
     const existing = await prisma.user.findUnique({ where: { email: cleanEmail } });
     if (existing) {
-      return NextResponse.json({ error: 'An account with this email already exists' }, { status: 400 });
+      return NextResponse.json({ error: 'Unable to complete registration with the provided details' }, { status: 400 });
     }
 
     const passwordHash = await hashPassword(password);
@@ -62,7 +63,7 @@ export async function POST(req: NextRequest) {
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 7 * 24 * 60 * 60,
+      maxAge: 24 * 60 * 60,
     });
 
     return response;

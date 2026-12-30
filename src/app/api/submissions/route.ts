@@ -1,18 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getVerifiedSession } from '@/lib/auth';
+import { isSafeHttpUrl } from '@/lib/security';
 import { prisma } from '@/lib/prisma';
 
-// GET: List phase submissions with comments & plagiarism status
+// GET: List phase submissions (scoped by role)
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
     let where: any = {};
     if (session.role === 'FYP_MEMBER') {
-      const user = await prisma.user.findUnique({ where: { id: session.userId } });
+      const user = await prisma.user.findUnique({ where: { id: session.userId }, select: { groupId: true } });
       if (!user?.groupId) return NextResponse.json({ submissions: [] });
       where = { groupId: user.groupId };
+    } else if (session.role === 'SUPERVISOR') {
+      where = { group: { members: { some: { supervisorId: session.userId } } } };
     }
 
     const submissions = await prisma.phaseSubmission.findMany({
@@ -34,9 +37,9 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST: Upload a new versioned phase document (SRS, Report, Diagram, Presentation)
+// POST: Upload a new versioned phase document (strictly validates http/https URLs)
 export async function POST(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
@@ -45,7 +48,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Title and Document URL/Link are required' }, { status: 400 });
     }
 
-    const user = await prisma.user.findUnique({ where: { id: session.userId } });
+    if (!isSafeHttpUrl(String(fileUrl))) {
+      return NextResponse.json({ error: 'Document URL must be a valid http:// or https:// link' }, { status: 400 });
+    }
+    if (plagiarismUrl && !isSafeHttpUrl(String(plagiarismUrl))) {
+      return NextResponse.json({ error: 'Plagiarism report URL must be a valid http:// or https:// link' }, { status: 400 });
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: session.userId }, select: { groupId: true } });
     if (!user?.groupId) {
       return NextResponse.json({ error: 'Create or join an FYP Group first' }, { status: 400 });
     }
@@ -60,13 +70,13 @@ export async function POST(req: NextRequest) {
     const submission = await prisma.phaseSubmission.create({
       data: {
         phase: phase || 'SRS',
-        title,
+        title: String(title).trim().slice(0, 200),
         docType: docType || 'REPORT',
-        fileUrl,
-        notes: notes || '',
+        fileUrl: String(fileUrl).trim(),
+        notes: String(notes || '').slice(0, 2000),
         version: prevVersions + 1,
         similarityScore: sim,
-        plagiarismUrl: plagiarismUrl || null,
+        plagiarismUrl: plagiarismUrl ? String(plagiarismUrl).trim() : null,
         plagiarismStatus: plagStatus,
         groupId: user.groupId,
       },
@@ -81,19 +91,44 @@ export async function POST(req: NextRequest) {
 
 // PATCH: Update Turnitin/Plagiarism check result
 export async function PATCH(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session || session.role === 'FYP_MEMBER') {
     return NextResponse.json({ error: 'Only Supervisors/Admin can verify plagiarism checks' }, { status: 403 });
   }
 
   try {
     const { submissionId, similarityScore, plagiarismUrl } = await req.json();
+    if (!submissionId) {
+      return NextResponse.json({ error: 'submissionId is required' }, { status: 400 });
+    }
+    if (plagiarismUrl && !isSafeHttpUrl(String(plagiarismUrl))) {
+      return NextResponse.json({ error: 'Plagiarism report URL must be a valid http:// or https:// link' }, { status: 400 });
+    }
+
+    const existing = await prisma.phaseSubmission.findUnique({
+      where: { id: submissionId },
+      include: { group: { include: { members: { select: { supervisorId: true } } } } },
+    });
+    if (!existing) {
+      return NextResponse.json({ error: 'Submission not found' }, { status: 404 });
+    }
+    if (
+      session.role === 'SUPERVISOR' &&
+      !existing.group.members.some((m) => m.supervisorId === session.userId)
+    ) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
     const sim = Number(similarityScore);
     const plagiarismStatus = sim <= 20 ? 'PASSED' : 'FLAGGED';
 
     const updated = await prisma.phaseSubmission.update({
       where: { id: submissionId },
-      data: { similarityScore: sim, plagiarismUrl: plagiarismUrl || null, plagiarismStatus },
+      data: {
+        similarityScore: sim,
+        plagiarismUrl: plagiarismUrl ? String(plagiarismUrl).trim() : null,
+        plagiarismStatus,
+      },
     });
 
     return NextResponse.json({ message: 'Plagiarism report updated', submission: updated });

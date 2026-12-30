@@ -1,17 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getVerifiedSession, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getRepoCommits } from '@/lib/github';
 import { matchCommitAuthor } from '@/lib/commit-match';
+import { checkRateLimit } from '@/lib/rateLimit';
 
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  if (!isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Forbidden: Staff access required' }, { status: 403 });
+  }
 
   try {
-    const forceRefresh = new URL(req.url).searchParams.get('refresh') === '1';
+    let forceRefresh = new URL(req.url).searchParams.get('refresh') === '1';
+    if (forceRefresh && !(await checkRateLimit(`gh-refresh:${session.userId}`, 5, 60_000))) {
+      forceRefresh = false;
+    }
     const whereClause =
       session.role === 'SUPERVISOR'
         ? { members: { some: { supervisorId: session.userId } } }

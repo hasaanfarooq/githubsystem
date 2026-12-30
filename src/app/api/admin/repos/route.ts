@@ -1,13 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getVerifiedSession, isAdminRole, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { deleteGitHubRepo, addRepoCollaborator, removeRepoCollaborator, getRepoAccessSnapshot, invalidateAccessCache } from '@/lib/github';
+import {
+  deleteGitHubRepo,
+  addRepoCollaborator,
+  removeRepoCollaborator,
+  getRepoAccessSnapshot,
+  invalidateAccessCache,
+} from '@/lib/github';
 
-// GET: Fetch all repositories with full group members & supervisor details
+async function supervisorOwnsGroup(supervisorId: string, groupId: string): Promise<boolean> {
+  const count = await prisma.user.count({
+    where: { groupId, supervisorId },
+  });
+  return count > 0;
+}
+
+// GET: Fetch repositories with full group members & supervisor details (Staff only)
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  if (!isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Forbidden: Staff access required' }, { status: 403 });
   }
 
   try {
@@ -86,9 +102,9 @@ export async function GET(req: NextRequest) {
 
 // PATCH: Manage repo status (Lock/Freeze or Unlock code pushes)
 export async function PATCH(req: NextRequest) {
-  const session = getSessionFromRequest(req);
-  if (!session || !['UNI_HEAD', 'ADMIN', 'FYP_HEAD', 'SUPERVISOR'].includes(session.role)) {
-    return NextResponse.json({ error: 'Unauthorized: Only Supervisors and Uni Head can lock/unlock repos' }, { status: 403 });
+  const session = await getVerifiedSession(req);
+  if (!session || !isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Forbidden: Only Supervisors, FYP Head, and Admin can lock/unlock repos' }, { status: 403 });
   }
 
   try {
@@ -96,6 +112,18 @@ export async function PATCH(req: NextRequest) {
 
     if (!repoId) {
       return NextResponse.json({ error: 'Repository ID is required' }, { status: 400 });
+    }
+
+    const existingRepo = await prisma.repository.findUnique({
+      where: { id: repoId },
+      select: { id: true, groupId: true },
+    });
+    if (!existingRepo) {
+      return NextResponse.json({ error: 'Repository not found' }, { status: 404 });
+    }
+
+    if (session.role === 'SUPERVISOR' && !(await supervisorOwnsGroup(session.userId, existingRepo.groupId))) {
+      return NextResponse.json({ error: 'Forbidden: You can only lock/unlock repositories you supervise' }, { status: 403 });
     }
 
     const updated = await prisma.repository.update({
@@ -128,11 +156,11 @@ export async function PATCH(req: NextRequest) {
   }
 }
 
-// POST: Add or remove user from this repository's group
+// POST: Add/remove user, resend invite, or assign supervisor on a repository's group
 export async function POST(req: NextRequest) {
-  const session = getSessionFromRequest(req);
-  if (!session || !['UNI_HEAD', 'ADMIN', 'FYP_HEAD', 'SUPERVISOR'].includes(session.role)) {
-    return NextResponse.json({ error: 'Unauthorized: Only Supervisors and Head can assign members' }, { status: 403 });
+  const session = await getVerifiedSession(req);
+  if (!session || !isStaffRole(session.role)) {
+    return NextResponse.json({ error: 'Forbidden: Only Supervisors, FYP Head, and Admin can manage repo members' }, { status: 403 });
   }
 
   try {
@@ -143,8 +171,14 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'ASSIGN_SUPERVISOR') {
-      if (!['UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(session.role)) {
+      if (!isAdminRole(session.role)) {
         return NextResponse.json({ error: 'Only Admin or FYP Head can assign supervisors' }, { status: 403 });
+      }
+      if (supervisorId) {
+        const sup = await prisma.user.findUnique({ where: { id: supervisorId }, select: { role: true } });
+        if (!sup || sup.role !== 'SUPERVISOR') {
+          return NextResponse.json({ error: 'Selected user is not a valid supervisor' }, { status: 400 });
+        }
       }
       await prisma.user.updateMany({
         where: { groupId },
@@ -164,6 +198,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ message: 'Supervisor assigned to repository group successfully!' });
     }
 
+    if (session.role === 'SUPERVISOR' && !(await supervisorOwnsGroup(session.userId, groupId))) {
+      return NextResponse.json({ error: 'Forbidden: You can only manage members of groups you supervise' }, { status: 403 });
+    }
+
     if (!userId) {
       return NextResponse.json({ error: 'userId is required' }, { status: 400 });
     }
@@ -174,8 +212,20 @@ export async function POST(req: NextRequest) {
         include: { members: true, repository: true },
       });
 
-      if (group && group.members.length >= 4) {
+      if (!group) {
+        return NextResponse.json({ error: 'Group not found' }, { status: 404 });
+      }
+
+      if (group.members.length >= 4) {
         return NextResponse.json({ error: 'Maximum 4 members allowed per group' }, { status: 400 });
+      }
+
+      const candidate = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, role: true },
+      });
+      if (!candidate || candidate.role !== 'FYP_MEMBER') {
+        return NextResponse.json({ error: 'Only FYP students can be assigned to a project repository' }, { status: 400 });
       }
 
       const targetUser = await prisma.user.update({
@@ -184,14 +234,14 @@ export async function POST(req: NextRequest) {
       });
 
       let collabNote = '';
-      if (targetUser.githubUsername && group?.repository) {
+      if (targetUser.githubUsername && group.repository) {
         try {
           const [owner, repoName] = group.repository.fullName.split('/');
           await addRepoCollaborator(owner, repoName, targetUser.githubUsername);
           invalidateAccessCache(owner, repoName);
           collabNote = ` & GitHub collaborator invite sent to @${targetUser.githubUsername}!`;
-        } catch (ghErr: any) {
-          collabNote = ` (Note: GitHub invite failed: ${ghErr.message})`;
+        } catch {
+          collabNote = ' (Note: GitHub invite could not be sent automatically.)';
         }
       }
 
@@ -199,7 +249,7 @@ export async function POST(req: NextRequest) {
         data: {
           userId,
           title: 'Assigned to FYP Repository',
-          message: `You have been assigned to "${group?.name || 'FYP Team'}" (${group?.repository?.name || 'Repository'}).`,
+          message: `You have been assigned to "${group.name}" (${group.repository?.name || 'Repository'}).`,
           type: 'INFO',
         },
       });
@@ -243,10 +293,13 @@ export async function POST(req: NextRequest) {
       });
       const targetUser = await prisma.user.findUnique({
         where: { id: userId },
-        select: { id: true, name: true, githubUsername: true },
+        select: { id: true, name: true, githubUsername: true, groupId: true },
       });
-      if (!targetUser?.githubUsername) {
-        return NextResponse.json({ error: `${targetUser?.name || 'User'} does not have a GitHub username linked yet.` }, { status: 400 });
+      if (!targetUser || targetUser.groupId !== groupId) {
+        return NextResponse.json({ error: 'User is not a member of this group' }, { status: 400 });
+      }
+      if (!targetUser.githubUsername) {
+        return NextResponse.json({ error: `${targetUser.name} does not have a GitHub username linked yet.` }, { status: 400 });
       }
       if (!group?.repository) {
         return NextResponse.json({ error: 'Repository not found for this group' }, { status: 404 });
@@ -278,8 +331,8 @@ export async function POST(req: NextRequest) {
 
 // DELETE: Mass delete selected repositories from GitHub and Database
 export async function DELETE(req: NextRequest) {
-  const session = getSessionFromRequest(req);
-  if (!session || !['UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(session.role)) {
+  const session = await getVerifiedSession(req);
+  if (!session || !isAdminRole(session.role)) {
     return NextResponse.json({ error: 'Only Admin or FYP Head can mass delete repositories' }, { status: 403 });
   }
 

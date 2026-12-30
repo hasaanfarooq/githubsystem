@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
+import { getVerifiedSession, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: Fetch meeting logs relevant to the logged-in user
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -41,7 +41,7 @@ export async function GET(req: NextRequest) {
 
 // POST: Record new meeting minutes & deliverables
 export async function POST(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

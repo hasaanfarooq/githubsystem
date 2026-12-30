@@ -1,21 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getVerifiedSession } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getRepoCommits } from '@/lib/github';
 import { matchCommitAuthor } from '@/lib/commit-match';
+import { checkRateLimit } from '@/lib/rateLimit';
 
 // Standout Differentiator: Objective GitHub Activity-Based Progress Scoring (0 - 100)
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (session.role === 'PANEL_MEMBER') return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 
   try {
-    const forceRefresh = new URL(req.url).searchParams.get('refresh') === '1';
+    let forceRefresh = new URL(req.url).searchParams.get('refresh') === '1';
+    if (forceRefresh && !(await checkRateLimit(`gh-refresh:${session.userId}`, 5, 60_000))) {
+      forceRefresh = false;
+    }
+
     let where: any = {};
     if (session.role === 'FYP_MEMBER') {
-      const user = await prisma.user.findUnique({ where: { id: session.userId } });
+      const user = await prisma.user.findUnique({ where: { id: session.userId }, select: { groupId: true } });
       if (!user?.groupId) return NextResponse.json({ scores: [] });
       where = { id: user.groupId };
+    } else if (session.role === 'SUPERVISOR') {
+      where = { members: { some: { supervisorId: session.userId } } };
     }
 
     const groups = await prisma.fypGroup.findMany({

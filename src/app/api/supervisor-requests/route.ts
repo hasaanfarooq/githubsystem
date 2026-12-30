@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
+import { getVerifiedSession, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: List supervisor allocation requests
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
@@ -13,6 +13,8 @@ export async function GET(req: NextRequest) {
       where = { studentId: session.userId };
     } else if (session.role === 'SUPERVISOR') {
       where = { supervisorId: session.userId };
+    } else if (!isStaffRole(session.role)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     const requests = await prisma.supervisorRequest.findMany({
@@ -34,8 +36,11 @@ export async function GET(req: NextRequest) {
 
 // POST: Student requests a supervisor
 export async function POST(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (session.role !== 'FYP_MEMBER') {
+    return NextResponse.json({ error: 'Only students can submit supervision requests' }, { status: 403 });
+  }
 
   try {
     const { supervisorId, message } = await req.json();
@@ -43,7 +48,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Supervisor is required' }, { status: 400 });
     }
 
-    const user = await prisma.user.findUnique({ where: { id: session.userId } });
+    const sup = await prisma.user.findUnique({ where: { id: supervisorId }, select: { role: true } });
+    if (!sup || sup.role !== 'SUPERVISOR') {
+      return NextResponse.json({ error: 'Selected user is not a supervisor' }, { status: 400 });
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: session.userId }, select: { groupId: true } });
     if (!user?.groupId) {
       return NextResponse.json({ error: 'Create or join an FYP Group first' }, { status: 400 });
     }
@@ -53,7 +63,7 @@ export async function POST(req: NextRequest) {
         groupId: user.groupId,
         studentId: session.userId,
         supervisorId,
-        message: message || 'Requesting supervision for our FYP group.',
+        message: String(message || 'Requesting supervision for our FYP group.').slice(0, 1000),
         status: 'PENDING',
       },
     });
@@ -74,9 +84,9 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// PATCH: Supervisor accepts/rejects OR Admin directly assigns
+// PATCH: Target Supervisor accepts/rejects OR Admin/FYP Head assigns
 export async function PATCH(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session || !isStaffRole(session.role)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
@@ -87,6 +97,18 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Valid requestId and status (ACCEPTED/REJECTED) required' }, { status: 400 });
     }
 
+    const existing = await prisma.supervisorRequest.findUnique({
+      where: { id: requestId },
+      select: { id: true, supervisorId: true },
+    });
+    if (!existing) {
+      return NextResponse.json({ error: 'Request not found' }, { status: 404 });
+    }
+
+    if (session.role === 'SUPERVISOR' && existing.supervisorId !== session.userId) {
+      return NextResponse.json({ error: 'Forbidden: You can only respond to your own supervision requests' }, { status: 403 });
+    }
+
     const updated = await prisma.supervisorRequest.update({
       where: { id: requestId },
       data: { status },
@@ -94,7 +116,6 @@ export async function PATCH(req: NextRequest) {
     });
 
     if (status === 'ACCEPTED') {
-      // Link all group members to this supervisor
       await prisma.user.updateMany({
         where: { groupId: updated.groupId },
         data: { supervisorId: updated.supervisorId },

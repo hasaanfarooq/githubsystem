@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
+import { getVerifiedSession, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: List defense schedules & panel scores
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   try {
@@ -42,7 +42,7 @@ export async function GET(req: NextRequest) {
 
 // POST: Schedule a defense (Coordinator/Admin or Supervisor)
 export async function POST(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session || !isStaffRole(session.role)) {
     return NextResponse.json({ error: 'Only Coordinator/Admin, FYP Head, or Supervisor can schedule defenses' }, { status: 403 });
   }
@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
 
 // PATCH: Panel Member or Supervisor enters defense score
 export async function PATCH(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session || session.role === 'FYP_MEMBER') {
     return NextResponse.json({ error: 'Only Panel Members, Supervisors, or Admin can score defenses' }, { status: 403 });
   }

@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { NextRequest } from 'next/server';
+import { prisma } from '@/lib/prisma';
 
 function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
@@ -38,7 +39,7 @@ export async function comparePassword(password: string, hash: string): Promise<b
 }
 
 export function signToken(payload: TokenPayload): string {
-  return jwt.sign(payload, getJwtSecret(), { expiresIn: '7d' });
+  return jwt.sign(payload, getJwtSecret(), { expiresIn: '24h' });
 }
 
 export function verifyToken(token: string): TokenPayload | null {
@@ -64,4 +65,30 @@ export function getSessionFromRequest(req: NextRequest): TokenPayload | null {
 
   if (!token) return null;
   return verifyToken(token);
+}
+
+/**
+ * Verifies the JWT signature AND confirms the user still exists in PostgreSQL
+ * with their live role (revokes deleted or demoted accounts immediately).
+ */
+export async function getVerifiedSession(req: NextRequest): Promise<TokenPayload | null> {
+  const payload = getSessionFromRequest(req);
+  if (!payload) return null;
+
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: payload.userId },
+      select: { id: true, email: true, name: true, role: true },
+    });
+    if (!user) return null;
+
+    return {
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+    };
+  } catch {
+    return null;
+  }
 }

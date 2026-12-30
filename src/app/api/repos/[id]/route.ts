@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest, isAdminRole } from '@/lib/auth';
+import { getVerifiedSession, isAdminRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { deleteGitHubRepo } from '@/lib/github';
 
@@ -7,7 +7,7 @@ export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

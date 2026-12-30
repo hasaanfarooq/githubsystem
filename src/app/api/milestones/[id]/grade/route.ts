@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
+import { getVerifiedSession, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getRepoCommits } from '@/lib/github';
 
@@ -8,7 +8,7 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session || !isStaffRole(session.role)) {
     return NextResponse.json({ error: 'Only Supervisors, FYP Head, and Admin can evaluate milestones' }, { status: 403 });
   }
@@ -32,11 +32,18 @@ export async function POST(
 
     const group = await prisma.fypGroup.findUnique({
       where: { id: groupId },
-      include: { repository: true },
+      include: { repository: true, members: { select: { supervisorId: true } } },
     });
 
     if (!group) {
       return NextResponse.json({ error: 'Group not found' }, { status: 404 });
+    }
+
+    if (
+      session.role === 'SUPERVISOR' &&
+      !group.members.some((m) => m.supervisorId === session.userId)
+    ) {
+      return NextResponse.json({ error: 'Forbidden: You can only evaluate groups you supervise' }, { status: 403 });
     }
 
     // Auto-fetch and capture the exact latest Git Commit SHA to freeze the submission

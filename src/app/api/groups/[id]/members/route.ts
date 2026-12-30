@@ -1,15 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getVerifiedSession, isAdminRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { addRepoCollaborator } from '@/lib/github';
+import { addRepoCollaborator, invalidateAccessCache } from '@/lib/github';
+import { checkRateLimit } from '@/lib/rateLimit';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  if (session.role === 'PANEL_MEMBER') {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+
+  if (!(await checkRateLimit(`invite-member:${session.userId}`, 15, 60_000))) {
+    return NextResponse.json({ error: 'Too many invite attempts. Please wait a minute.' }, { status: 429 });
   }
 
   const { id } = await params;
@@ -24,9 +33,18 @@ export async function POST(
       return NextResponse.json({ error: 'Group not found' }, { status: 404 });
     }
 
-    // Only group leader, supervisor, or uni head can invite members
+    // Strict ownership check: leader, assigned supervisor, or admin/head only
     if (session.role === 'FYP_MEMBER' && group.leaderId !== session.userId) {
       return NextResponse.json({ error: 'Only the FYP Group Leader can invite partners' }, { status: 403 });
+    }
+    if (
+      session.role === 'SUPERVISOR' &&
+      !group.members.some((m) => m.supervisorId === session.userId)
+    ) {
+      return NextResponse.json({ error: 'Forbidden: You do not supervise this FYP group' }, { status: 403 });
+    }
+    if (session.role !== 'FYP_MEMBER' && session.role !== 'SUPERVISOR' && !isAdminRole(session.role)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     if (group.members.length >= 4) {
@@ -41,25 +59,19 @@ export async function POST(
     const targetUser = await prisma.user.findFirst({
       where: {
         OR: [
-          { email: emailOrRoll.toLowerCase().trim() },
-          { rollNumber: emailOrRoll.trim() },
+          { email: String(emailOrRoll).toLowerCase().trim() },
+          { rollNumber: String(emailOrRoll).trim() },
         ],
       },
     });
 
-    if (!targetUser) {
-      return NextResponse.json({ error: 'No student found with that email or roll number' }, { status: 404 });
+    if (!targetUser || targetUser.role !== 'FYP_MEMBER' || targetUser.groupId) {
+      return NextResponse.json(
+        { error: 'Unable to add partner. Verify the student exists and is not already in a group.' },
+        { status: 400 }
+      );
     }
 
-    if (targetUser.role !== 'FYP_MEMBER') {
-      return NextResponse.json({ error: 'Only FYP students can be added to an FYP group' }, { status: 400 });
-    }
-
-    if (targetUser.groupId) {
-      return NextResponse.json({ error: 'This student is already a member of an FYP group' }, { status: 400 });
-    }
-
-    // Connect member to group
     await prisma.user.update({
       where: { id: targetUser.id },
       data: { groupId: group.id },
@@ -70,9 +82,10 @@ export async function POST(
       try {
         const [owner, repoName] = group.repository.fullName.split('/');
         await addRepoCollaborator(owner, repoName, targetUser.githubUsername);
+        invalidateAccessCache(owner, repoName);
         collabNote = ` & GitHub collaborator invite sent to @${targetUser.githubUsername}!`;
-      } catch (ghErr: any) {
-        collabNote = ` (GitHub invite note: ${ghErr.message})`;
+      } catch {
+        collabNote = ' (GitHub invite could not be sent automatically.)';
       }
     }
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest, isStaffRole } from '@/lib/auth';
+import { getVerifiedSession, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
 // GET: Fetch commit feedbacks for a repository
@@ -7,7 +7,7 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -51,7 +51,7 @@ export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -64,6 +64,16 @@ export async function POST(
   const { id } = await params;
 
   try {
+    if (session.role === 'SUPERVISOR') {
+      const repo = await prisma.repository.findUnique({
+        where: { id },
+        include: { group: { include: { members: { select: { supervisorId: true } } } } },
+      });
+      if (!repo || !repo.group.members.some((m) => m.supervisorId === session.userId)) {
+        return NextResponse.json({ error: 'Forbidden: You do not supervise this repository' }, { status: 403 });
+      }
+    }
+
     const { commitSha, commitMsg, remarks, status } = await req.json();
 
     if (!commitSha || !remarks) {

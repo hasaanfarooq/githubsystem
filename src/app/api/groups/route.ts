@@ -1,12 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest } from '@/lib/auth';
+import { getVerifiedSession, isAdminRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { createGitHubRepo, getAuthenticatedUser } from '@/lib/github';
+import { checkRateLimit } from '@/lib/rateLimit';
 
-function sanitizeGroup(group: any) {
+function sanitizeGroup(group: any, stripInternalNotes = false) {
   if (!group) return null;
   return {
     ...group,
+    grades: Array.isArray(group.grades)
+      ? stripInternalNotes
+        ? group.grades.map(({ internalNotes: _omit, ...rest }: any) => rest)
+        : group.grades
+      : group.grades,
     repository: group.repository
       ? {
           ...group.repository,
@@ -18,9 +24,9 @@ function sanitizeGroup(group: any) {
   };
 }
 
-// GET: Fetch the current user's group or all groups for supervisor/admin
+// GET: Fetch the current user's group or supervised/all groups
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
@@ -46,11 +52,20 @@ export async function GET(req: NextRequest) {
         },
       });
 
-      return NextResponse.json({ group: sanitizeGroup(user?.group) });
+      return NextResponse.json({ group: sanitizeGroup(user?.group, true) });
     }
 
-    // Supervisor & Uni Head: Fetch all FYP groups
+    if (session.role === 'PANEL_MEMBER') {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const where =
+      session.role === 'SUPERVISOR'
+        ? { members: { some: { supervisorId: session.userId } } }
+        : undefined;
+
     const groups = await prisma.fypGroup.findMany({
+      where,
       include: {
         leader: { select: { id: true, name: true, email: true } },
         members: { select: { id: true, name: true, email: true, rollNumber: true } },
@@ -65,7 +80,7 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'desc' },
     });
 
-    const safeGroups = groups.map((g) => sanitizeGroup(g));
+    const safeGroups = groups.map((g) => sanitizeGroup(g, false));
     return NextResponse.json({ groups: safeGroups });
   } catch (error: any) {
     console.error('Fetch groups error:', error);
@@ -75,9 +90,16 @@ export async function GET(req: NextRequest) {
 
 // POST: Create a new FYP Group with a single shared repository
 export async function POST(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  if (session.role === 'PANEL_MEMBER') {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+
+  if (!(await checkRateLimit(`create-group:${session.userId}`, 5, 60 * 60_000))) {
+    return NextResponse.json({ error: 'Rate limit exceeded. Try again later.' }, { status: 429 });
   }
 
   try {
@@ -86,7 +108,7 @@ export async function POST(req: NextRequest) {
       include: { group: true },
     });
 
-    const isAdminOrHead = ['UNI_HEAD', 'FYP_HEAD', 'ADMIN'].includes(session.role);
+    const isAdminOrHead = isAdminRole(session.role);
     if (!isAdminOrHead && user?.groupId) {
       return NextResponse.json(
         { error: 'You are already in an FYP Group. Maximum 1 group & repository allowed per student.' },
@@ -100,23 +122,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Group name and repository name are required' }, { status: 400 });
     }
 
-    // Create GitHub Repository
-    const cleanRepoName = repoName.replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase();
-    const cleanUserName = session.name.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const cleanRepoName = String(repoName).replace(/[^a-zA-Z0-9-_]/g, '-').toLowerCase().slice(0, 60);
+    const cleanUserName = session.name.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 24);
     const fullRepoName = `fyp-${cleanUserName}-${cleanRepoName}`;
 
     await getAuthenticatedUser();
     const ghRepo = await createGitHubRepo(fullRepoName, true);
 
-    // Create FYP Group in Neon DB
     const newGroup = await prisma.fypGroup.create({
       data: {
-        name: groupName,
+        name: String(groupName).trim().slice(0, 120),
         session: academicSession || 'Fall 2026',
         leaderId: session.userId,
-        members: isAdminOrHead ? undefined : {
-          connect: { id: session.userId },
-        },
+        members: isAdminOrHead
+          ? undefined
+          : {
+              connect: { id: session.userId },
+            },
         repository: {
           create: {
             name: ghRepo.name,
@@ -131,17 +153,17 @@ export async function POST(req: NextRequest) {
         },
       },
       include: {
-        members: true,
+        members: { select: { id: true, name: true, email: true, rollNumber: true } },
         repository: true,
       },
     });
 
     return NextResponse.json({
       message: 'FYP Group and shared GitHub repository created successfully!',
-      group: sanitizeGroup(newGroup),
+      group: sanitizeGroup(newGroup, session.role === 'FYP_MEMBER'),
     });
   } catch (error: any) {
     console.error('Create group error:', error);
-    return NextResponse.json({ error: error?.message || 'Failed to create group' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to create FYP group and repository' }, { status: 500 });
   }
 }

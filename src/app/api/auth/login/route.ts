@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { comparePassword, signToken } from '@/lib/auth';
 import { checkRateLimit } from '@/lib/rateLimit';
+import { getClientIp } from '@/lib/security';
 
 export async function POST(req: NextRequest) {
   try {
-    const ip = (req.headers.get('x-forwarded-for') || 'local').split(',')[0].trim();
+    const ip = getClientIp(req);
     if (!(await checkRateLimit(`login:${ip}`, 10, 60_000))) {
       return NextResponse.json({ error: 'Too many login attempts. Please try again in 1 minute.' }, { status: 429 });
     }
@@ -50,7 +51,7 @@ export async function POST(req: NextRequest) {
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 7 * 24 * 60 * 60,
+      maxAge: 24 * 60 * 60,
     });
 
     return response;

@@ -1,23 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionFromRequest, isAdminRole, isStaffRole } from '@/lib/auth';
+import { getVerifiedSession, isAdminRole, isStaffRole } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 
-// GET: Fetch all academic milestones
+// GET: Fetch academic milestones (grades scoped by role; internalNotes stripped for students)
 export async function GET(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
+    let gradeWhere: any = undefined;
+    if (session.role === 'FYP_MEMBER') {
+      const me = await prisma.user.findUnique({ where: { id: session.userId }, select: { groupId: true } });
+      gradeWhere = me?.groupId ? { groupId: me.groupId } : { groupId: '__none__' };
+    } else if (session.role === 'SUPERVISOR') {
+      gradeWhere = { group: { members: { some: { supervisorId: session.userId } } } };
+    }
+
     const milestones = await prisma.milestone.findMany({
       include: {
         grades: {
+          where: gradeWhere,
           include: {
             group: {
               include: {
                 members: { select: { id: true, name: true, email: true } },
-                repository: true,
+                repository: {
+                  select: { id: true, name: true, fullName: true, htmlUrl: true, isLocked: true },
+                },
               },
             },
             supervisor: { select: { id: true, name: true } },
@@ -27,7 +38,16 @@ export async function GET(req: NextRequest) {
       orderBy: { deadline: 'asc' },
     });
 
-    return NextResponse.json({ milestones });
+    // Strictly strip confidential internalNotes for students
+    const safeMilestones =
+      session.role === 'FYP_MEMBER'
+        ? milestones.map((m) => ({
+            ...m,
+            grades: m.grades.map(({ internalNotes: _omit, ...rest }) => rest),
+          }))
+        : milestones;
+
+    return NextResponse.json({ milestones: safeMilestones });
   } catch (error: any) {
     console.error('Fetch milestones error:', error);
     return NextResponse.json({ error: 'Failed to fetch milestones' }, { status: 500 });
@@ -36,7 +56,7 @@ export async function GET(req: NextRequest) {
 
 // POST: Create or schedule an academic milestone (FYP Head, Admin, or Supervisor)
 export async function POST(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session || !isStaffRole(session.role)) {
     return NextResponse.json({ error: 'Only Supervisors, FYP Head, or Admin can create milestones' }, { status: 403 });
   }
@@ -50,10 +70,10 @@ export async function POST(req: NextRequest) {
 
     const milestone = await prisma.milestone.create({
       data: {
-        title,
+        title: String(title).trim().slice(0, 120),
         phase: phase || 'MID_TERM_EVALUATION',
         deadline: new Date(deadline),
-        description: description || '',
+        description: String(description || '').slice(0, 500),
         isLocked: !!isLocked,
       },
     });
@@ -67,7 +87,7 @@ export async function POST(req: NextRequest) {
 
 // DELETE: Remove a milestone deadline (FYP Head or Admin)
 export async function DELETE(req: NextRequest) {
-  const session = getSessionFromRequest(req);
+  const session = await getVerifiedSession(req);
   if (!session || !isAdminRole(session.role)) {
     return NextResponse.json({ error: 'Only FYP Head or Admin can delete milestones' }, { status: 403 });
   }
