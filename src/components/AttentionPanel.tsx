@@ -76,6 +76,8 @@ export function AttentionPanel({
   const [hidden, setHidden] = useState(false);
   const [showDeadlines, setShowDeadlines] = useState(false);
   const [showQuickAssign, setShowQuickAssign] = useState(false);
+  const [quickStudentSearch, setQuickStudentSearch] = useState('');
+  const [quickGroupSearch, setQuickGroupSearch] = useState('');
   const [quickStudentId, setQuickStudentId] = useState('');
   const [quickGroupId, setQuickGroupId] = useState('');
   const [assigningQuick, setAssigningQuick] = useState(false);
@@ -117,6 +119,26 @@ export function AttentionPanel({
   const unassignedStudents = students.filter((u) => !u.groupId && !u.group?.id);
   const noGroup = unassignedStudents.length;
   const openGroups = repos.filter((r) => r.group && (r.group.members?.length || 0) < 4);
+
+  const sq = quickStudentSearch.trim().toLowerCase();
+  const filteredUnassigned = unassignedStudents.filter((st) => {
+    if (!sq) return true;
+    return (
+      (st.name || '').toLowerCase().includes(sq) ||
+      (st.email || '').toLowerCase().includes(sq) ||
+      (st.rollNumber || '').toLowerCase().includes(sq) ||
+      (st.githubUsername || '').toLowerCase().includes(sq)
+    );
+  });
+
+  const gq = quickGroupSearch.trim().toLowerCase();
+  const filteredOpenGroups = openGroups.filter((r) => {
+    if (!gq) return true;
+    return (
+      (r.group?.name || '').toLowerCase().includes(gq) ||
+      (r.name || '').toLowerCase().includes(gq)
+    );
+  });
 
   if (noGroup) {
     items.push({
@@ -194,6 +216,7 @@ export function AttentionPanel({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to assign student');
       setQuickStudentId('');
+      setQuickStudentSearch('');
       onNotify?.({ text: data.message, type: 'success' });
       await onAssigned?.();
     } catch (err: any) {
@@ -352,40 +375,95 @@ export function AttentionPanel({
                   first.
                 </p>
               ) : (
-                <form onSubmit={handleQuickAssign} className="flex flex-wrap items-center gap-2">
-                  <select
-                    required
-                    value={quickStudentId}
-                    onChange={(e) => setQuickStudentId(e.target.value)}
-                    className="flex-1 min-w-[200px] bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs text-slate-900"
-                  >
-                    <option value="">-- Select Unassigned Student --</option>
-                    {unassignedStudents.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.name} {st.rollNumber ? `(${st.rollNumber})` : ''} — {st.email}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    required
-                    value={quickGroupId}
-                    onChange={(e) => setQuickGroupId(e.target.value)}
-                    className="flex-1 min-w-[200px] bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs text-slate-900"
-                  >
-                    <option value="">-- Select Project Group --</option>
-                    {openGroups.map((r) => (
-                      <option key={r.group!.id} value={r.group!.id}>
-                        {r.group!.name} ({r.group!.members.length}/4 members)
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={assigningQuick || !quickStudentId || !quickGroupId}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold disabled:opacity-50"
-                  >
-                    {assigningQuick ? 'Assigning...' : 'Assign Now'}
-                  </button>
+                <form onSubmit={handleQuickAssign} className="space-y-2">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <input
+                        type="text"
+                        value={quickStudentSearch}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setQuickStudentSearch(val);
+                          const q = val.trim().toLowerCase();
+                          const matches = unassignedStudents.filter(
+                            (st) =>
+                              !q ||
+                              (st.name || '').toLowerCase().includes(q) ||
+                              (st.email || '').toLowerCase().includes(q) ||
+                              (st.rollNumber || '').toLowerCase().includes(q) ||
+                              (st.githubUsername || '').toLowerCase().includes(q)
+                          );
+                          if (matches.length === 1 && matches[0].id) {
+                            setQuickStudentId(matches[0].id);
+                          }
+                        }}
+                        placeholder="Search student (name, roll no, email)..."
+                        className="w-full bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400"
+                      />
+                      <select
+                        required
+                        value={quickStudentId}
+                        onChange={(e) => setQuickStudentId(e.target.value)}
+                        className="w-full bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs text-slate-900"
+                      >
+                        <option value="">
+                          -- Select Unassigned Student ({filteredUnassigned.length} shown) --
+                        </option>
+                        {filteredUnassigned.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.name} {st.rollNumber ? `(${st.rollNumber})` : ''} — {st.email}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <input
+                        type="text"
+                        value={quickGroupSearch}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setQuickGroupSearch(val);
+                          const q = val.trim().toLowerCase();
+                          const matches = openGroups.filter(
+                            (r) =>
+                              !q ||
+                              (r.group?.name || '').toLowerCase().includes(q) ||
+                              (r.name || '').toLowerCase().includes(q)
+                          );
+                          if (matches.length === 1 && matches[0].group?.id) {
+                            setQuickGroupId(matches[0].group.id);
+                          }
+                        }}
+                        placeholder="Search project or repo name..."
+                        className="w-full bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400"
+                      />
+                      <div className="flex items-center gap-2">
+                        <select
+                          required
+                          value={quickGroupId}
+                          onChange={(e) => setQuickGroupId(e.target.value)}
+                          className="flex-1 min-w-0 bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs text-slate-900"
+                        >
+                          <option value="">
+                            -- Select Project Group ({filteredOpenGroups.length} open) --
+                          </option>
+                          {filteredOpenGroups.map((r) => (
+                            <option key={r.group!.id} value={r.group!.id}>
+                              {r.group!.name} ({r.group!.members.length}/4 members)
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="submit"
+                          disabled={assigningQuick || !quickStudentId || !quickGroupId}
+                          className="px-3.5 py-1.5 rounded-lg bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold disabled:opacity-50 shrink-0"
+                        >
+                          {assigningQuick ? 'Assigning...' : 'Assign Now'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </form>
               )}
             </div>

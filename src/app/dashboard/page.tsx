@@ -275,6 +275,7 @@ export default function DashboardPage() {
   // Assign user to repo state in All Repos Management
   const [selectedRepoForUserAssign, setSelectedRepoForUserAssign] = useState<string | null>(null);
   const [assignTargetUserId, setAssignTargetUserId] = useState<string>('');
+  const [assignStudentSearch, setAssignStudentSearch] = useState<string>('');
   const [sessionFilter, setSessionFilter] = useState<string>('ALL');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
   const [adminNewGroupName, setAdminNewGroupName] = useState('');
@@ -622,6 +623,7 @@ export default function DashboardPage() {
       setFeedbackMsg({ text: data.message, type: 'success' });
       setSelectedRepoForUserAssign(null);
       setAssignTargetUserId('');
+      setAssignStudentSearch('');
       await loadAllAdminRepos();
       await loadUsers();
     } catch (err: any) {
@@ -1627,37 +1629,69 @@ export default function DashboardPage() {
                         </div>
 
                         {/* Assign User Dropdown Form if clicked */}
-                        {selectedRepoForUserAssign === repo.group?.id && (
-                          <div className="p-3 rounded-lg bg-teal-50/60 border border-teal-200 space-y-2 text-xs">
-                            <span className="font-bold text-teal-950 block">Select Unassigned Student to Add:</span>
-                            <div className="flex items-center gap-2">
-                              <select
-                                value={assignTargetUserId}
-                                onChange={(e) => setAssignTargetUserId(e.target.value)}
-                                className="w-full bg-white border border-slate-200 rounded-md p-1.5 text-xs text-slate-800"
-                              >
-                                <option value="">-- Choose Student --</option>
-                                {unassignedStudents.map((s) => (
-                                  <option key={s.id} value={s.id}>
-                                    {s.name} ({s.email})
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                onClick={() => handleAssignUserToRepo(repo.group!.id)}
-                                className="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-md shrink-0"
-                              >
-                                Confirm Add
-                              </button>
-                              <button
-                                onClick={() => setSelectedRepoForUserAssign(null)}
-                                className="px-2 py-1.5 text-slate-500 hover:text-slate-800 shrink-0"
-                              >
-                                Cancel
-                              </button>
+                        {selectedRepoForUserAssign === repo.group?.id && (() => {
+                          const aq = assignStudentSearch.trim().toLowerCase();
+                          const filteredAssignStudents = unassignedStudents.filter(
+                            (s) =>
+                              !aq ||
+                              (s.name || '').toLowerCase().includes(aq) ||
+                              (s.email || '').toLowerCase().includes(aq) ||
+                              (s.rollNumber || '').toLowerCase().includes(aq)
+                          );
+                          return (
+                            <div className="p-3 rounded-lg bg-teal-50/60 border border-teal-200 space-y-2 text-xs">
+                              <span className="font-bold text-teal-950 block">Select Unassigned Student to Add:</span>
+                              <input
+                                type="text"
+                                value={assignStudentSearch}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setAssignStudentSearch(val);
+                                  const q = val.trim().toLowerCase();
+                                  const matches = unassignedStudents.filter(
+                                    (s) =>
+                                      !q ||
+                                      (s.name || '').toLowerCase().includes(q) ||
+                                      (s.email || '').toLowerCase().includes(q) ||
+                                      (s.rollNumber || '').toLowerCase().includes(q)
+                                  );
+                                  if (matches.length === 1) setAssignTargetUserId(matches[0].id);
+                                }}
+                                placeholder="Search student by name, roll no, or email..."
+                                className="w-full bg-white border border-slate-200 rounded-md px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400"
+                              />
+                              <div className="flex items-center gap-2">
+                                <select
+                                  value={assignTargetUserId}
+                                  onChange={(e) => setAssignTargetUserId(e.target.value)}
+                                  className="w-full bg-white border border-slate-200 rounded-md p-1.5 text-xs text-slate-800"
+                                >
+                                  <option value="">-- Choose Student ({filteredAssignStudents.length} shown) --</option>
+                                  {filteredAssignStudents.map((s) => (
+                                    <option key={s.id} value={s.id}>
+                                      {s.name} {s.rollNumber ? `(${s.rollNumber})` : ''} — {s.email}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  onClick={() => handleAssignUserToRepo(repo.group!.id)}
+                                  className="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-md shrink-0"
+                                >
+                                  Confirm Add
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setSelectedRepoForUserAssign(null);
+                                    setAssignStudentSearch('');
+                                  }}
+                                  className="px-2 py-1.5 text-slate-500 hover:text-slate-800 shrink-0"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </div>
                     </div>
                   ))}
