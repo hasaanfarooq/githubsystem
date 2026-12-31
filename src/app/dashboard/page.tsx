@@ -173,6 +173,9 @@ interface GroupAnalytics {
     date: string;
   }>;
   timeline: Array<{ date: string; count: number }>;
+  weekLabels?: string[];
+  weeklyCounts?: number[];
+  weeklyRetention?: number[];
   lastActivity: string;
 }
 
@@ -2278,20 +2281,14 @@ export default function DashboardPage() {
                       theme="light"
                       accent="#2cc4ea"
                       title="Weekly Commit Report"
-                      periodLabel="W"
-                      highlight={3}
-                      cohorts={analytics.map((a) => {
-                        const recent = a.timeline.slice(-4);
-                        const maxC = Math.max(1, ...recent.map((t) => t.count));
-                        const retention = recent.length
-                          ? recent.map((t) => t.count / maxC)
-                          : [0, 0, 0, 0];
-                        return {
-                          label: a.groupName,
-                          size: a.totalCommits || 1,
-                          retention,
-                        };
-                      })}
+                      defaultWeeks={4}
+                      columnLabels={analytics[0]?.weekLabels}
+                      cohorts={analytics.map((a) => ({
+                        label: a.groupName,
+                        size: a.totalCommits,
+                        retention: a.weeklyRetention || [0, 0, 0, 0],
+                        counts: a.weeklyCounts,
+                      }))}
                     />
                   </div>
 

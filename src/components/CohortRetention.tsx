@@ -5,6 +5,7 @@ export interface Cohort {
   label: string;
   size: number;
   retention: number[];
+  counts?: number[];
 }
 
 export interface CohortRetentionProps {
@@ -12,9 +13,11 @@ export interface CohortRetentionProps {
   accent?: string;
   title?: string;
   cohorts?: Cohort[];
+  columnLabels?: string[];
   mode?: '%' | 'users';
   periodLabel?: string;
   highlight?: number;
+  defaultWeeks?: number;
   onModeChange?: (mode: '%' | 'users') => void;
   className?: string;
 }
@@ -43,28 +46,55 @@ export default function CohortRetention({
   accent = '#2cc4ea',
   title = 'Commit Activity Retention',
   cohorts: cohortsProp,
-  mode: modeProp = '%',
+  columnLabels,
+  mode: modeProp = 'users',
   periodLabel = 'W',
-  highlight = 2,
+  highlight,
+  defaultWeeks = 4,
   onModeChange,
   className,
 }: CohortRetentionProps) {
   const k = KIT[theme];
-  const cohorts = useMemo(() => cohortsProp ?? sampleCohorts(), [cohortsProp]);
+  const rawCohorts = useMemo(() => cohortsProp ?? sampleCohorts(), [cohortsProp]);
   const [mode, setMode] = useState(modeProp);
   const [lastProp, setLastProp] = useState(modeProp);
   if (lastProp !== modeProp) {
     setLastProp(modeProp);
     setMode(modeProp);
   }
+  const maxAvailablePeriods = rawCohorts.length ? Math.max(...rawCohorts.map((x) => x.retention.length)) : 0;
+  const [weekWindow, setWeekWindow] = useState<number>(defaultWeeks);
   const [hover, setHover] = useState<[number, number] | null>(null);
 
-  const periods = cohorts.length ? Math.max(...cohorts.map((x) => x.retention.length)) : 0;
+  const visiblePeriods = maxAvailablePeriods > 4 ? Math.min(weekWindow, maxAvailablePeriods) : maxAvailablePeriods;
+  const sliceStart = Math.max(0, maxAvailablePeriods - visiblePeriods);
+
+  const cohorts = useMemo(
+    () =>
+      rawCohorts.map((c) => ({
+        ...c,
+        retention: c.retention.slice(sliceStart),
+        counts: c.counts ? c.counts.slice(sliceStart) : undefined,
+      })),
+    [rawCohorts, sliceStart]
+  );
+
+  const visibleLabels = useMemo(() => {
+    if (columnLabels && columnLabels.length >= maxAvailablePeriods) {
+      return columnLabels.slice(sliceStart);
+    }
+    return Array.from({ length: visiblePeriods }, (_, w) => `${periodLabel}${w + 1}`);
+  }, [columnLabels, maxAvailablePeriods, sliceStart, visiblePeriods, periodLabel]);
+
+  const periods = visiblePeriods;
   const avg = Array.from({ length: periods }, (_, w) => {
     const vals = cohorts.map((x) => x.retention[w]).filter((v): v is number => v !== undefined);
     return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
   });
-  const hp = Math.max(0, Math.min(periods - 1, highlight));
+  const totalInCol = Array.from({ length: periods }, (_, w) =>
+    cohorts.reduce((sum, x) => sum + (x.counts ? (x.counts[w] ?? 0) : Math.round((x.retention[w] ?? 0) * x.size)), 0)
+  );
+  const hp = highlight !== undefined ? Math.max(0, Math.min(periods - 1, highlight)) : Math.max(0, periods - 1);
   const choose = (m: (typeof MODES)[number]) => {
     const next = m === 'Percent' ? '%' : 'users';
     setMode(next);
@@ -75,27 +105,100 @@ export default function CohortRetention({
     return (
       <Plate theme={theme} hue={accent} glow={0.08} maxWidth={820} padding="20px 22px 22px" className={className}>
         <Head theme={theme} hue={accent} icon={ICONS.grid} title={title} />
-        <div style={{ marginTop: 18, color: k.fg3, fontSize: 13 }}>No commit cohorts yet.</div>
+        <div style={{ marginTop: 18, color: k.fg3, fontSize: 13 }}>No commit history yet.</div>
       </Plate>
     );
   }
 
   const cur = hover ? cohorts[hover[0]] : null;
   const curR = hover && cur ? cur.retention[hover[1]] : undefined;
-  const hero = curR !== undefined ? pctText(curR) : pctText(avg[hp]);
-  const unit = curR !== undefined && cur ? `of ${cur.label} in ${periodLabel}${hover![1]}` : `active in ${periodLabel}${hp}`;
-  const line = curR !== undefined && cur
-    ? `${Math.round(curR * cur.size).toLocaleString('en-US')} of ${cur.size.toLocaleString('en-US')} commits`
-    : `Average across ${cohorts.length} periods`;
-  const cols = `minmax(64px, 84px) 56px repeat(${periods}, minmax(0, 1fr))`;
+  const curCount =
+    hover && cur
+      ? cur.counts
+        ? (cur.counts[hover[1]] ?? 0)
+        : Math.round((curR ?? 0) * cur.size)
+      : undefined;
+  const activeColLabel = hover ? visibleLabels[hover[1]] : visibleLabels[hp];
+  const hero =
+    curR !== undefined
+      ? mode === '%'
+        ? pctText(curR)
+        : `${curCount}`
+      : mode === '%'
+      ? pctText(avg[hp])
+      : `${totalInCol[hp]}`;
+  const unit =
+    curR !== undefined && cur
+      ? mode === '%'
+        ? `of peak for ${cur.label} (${activeColLabel})`
+        : `commit${curCount === 1 ? '' : 's'} by ${cur.label} (${activeColLabel})`
+      : mode === '%'
+      ? `avg activity in ${activeColLabel}`
+      : `total commit${totalInCol[hp] === 1 ? '' : 's'} in ${activeColLabel}`;
+  const line =
+    curR !== undefined && cur
+      ? `${curCount} commit${curCount === 1 ? '' : 's'} that week · ${cur.size} total across project`
+      : `Showing last ${periods} week${periods === 1 ? '' : 's'} across ${cohorts.length} project${cohorts.length === 1 ? '' : 's'} (auto-updates weekly)`;
+  const cols = `minmax(88px, 110px) 58px repeat(${periods}, minmax(52px, 1fr))`;
 
-  const fill = (r: number) => mix(accent, Math.round(10 + r * 90), theme === 'dark' ? k.lo : k.hi);
+  const fill = (r: number) => mix(accent, Math.round(8 + r * 92), theme === 'dark' ? k.lo : k.hi);
   const textOn = (r: number) => (theme === 'dark' && r < 0.7 ? k.fg : '#06171c');
+  const rangeOptions = [4, 8, 12, 20, 24].filter((n) => n <= maxAvailablePeriods);
 
   return (
     <Plate theme={theme} hue={accent} glow={hover ? 0.3 : 0.18} maxWidth={820} padding="20px 22px 22px" className={className}>
       <style>{`@keyframes ow-cr-in{from{opacity:0;transform:scale(.7)}}`}</style>
-      <Head theme={theme} hue={accent} icon={ICONS.grid} title={title} right={<Segmented theme={theme} options={MODES} value={mode === '%' ? 'Percent' : 'Commits'} onChange={choose} label="Cell values" />} />
+      <Head
+        theme={theme}
+        hue={accent}
+        icon={ICONS.grid}
+        title={title}
+        right={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {rangeOptions.length > 1 && (
+              <div
+                role="group"
+                aria-label="Weeks range"
+                style={{
+                  display: 'inline-flex',
+                  padding: 3,
+                  borderRadius: 999,
+                  backgroundColor: k.well,
+                  boxShadow: `inset 0 0 0 1px ${k.hair}`,
+                }}
+              >
+                {rangeOptions.map((n) => {
+                  const active = weekWindow === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => {
+                        setWeekWindow(n);
+                        setHover(null);
+                      }}
+                      style={{
+                        border: 0,
+                        borderRadius: 999,
+                        padding: '3px 8px',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        backgroundColor: active ? k.sel : 'transparent',
+                        color: active ? k.fg : k.fg3,
+                        boxShadow: active ? `0 1px 3px rgba(0,0,0,0.12)` : 'none',
+                      }}
+                    >
+                      {n}W
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <Segmented theme={theme} options={MODES} value={mode === '%' ? 'Percent' : 'Commits'} onChange={choose} label="Cell values" />
+          </div>
+        }
+      />
 
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
         <span style={{ ...NUM, fontSize: 40 }}>{hero}</span>
@@ -105,22 +208,25 @@ export default function CohortRetention({
 
       <div
         onPointerLeave={() => setHover(null)}
-        style={{ marginTop: 16, fontVariantNumeric: 'tabular-nums', overflowX: 'auto' }}
+        style={{ marginTop: 16, fontVariantNumeric: 'tabular-nums', overflowX: 'auto', paddingBottom: 4 }}
       >
-        <div style={{ minWidth: 120 + periods * 44 }}>
+        <div style={{ minWidth: 168 + periods * 56 }}>
           <div style={{ ...LABEL, display: 'grid', gridTemplateColumns: cols, gap: 4, color: k.fg3, marginBottom: 6 }}>
-            <span>Period</span>
-            <span>Commits</span>
-            {Array.from({ length: periods }, (_, w) => (
-              <span key={w} style={{ textAlign: 'center', color: hover?.[1] === w ? k.fg : w === hp && !hover ? k.fg2 : k.fg3 }}>{periodLabel}{w}</span>
+            <span>Project</span>
+            <span>Total</span>
+            {visibleLabels.map((lbl, w) => (
+              <span key={`${lbl}-${w}`} style={{ textAlign: 'center', fontSize: 10, color: hover?.[1] === w ? k.fg : w === hp && !hover ? k.fg2 : k.fg3, whiteSpace: 'nowrap' }}>
+                {lbl}
+              </span>
             ))}
           </div>
           {cohorts.map((co, ri) => (
             <div key={`${co.label}-${ri}`} style={{ display: 'grid', gridTemplateColumns: cols, gap: 4, marginBottom: 4, alignItems: 'center' }}>
-              <span style={{ fontSize: 12, fontWeight: hover?.[0] === ri ? 600 : 500, color: hover?.[0] === ri ? k.fg : k.fg2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{co.label}</span>
+              <span style={{ fontSize: 12, fontWeight: hover?.[0] === ri ? 600 : 500, color: hover?.[0] === ri ? k.fg : k.fg2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={co.label}>{co.label}</span>
               <span style={{ fontSize: 11.5, color: k.fg3 }}>{co.size.toLocaleString('en-US')}</span>
               {Array.from({ length: periods }, (_, w) => {
                 const r = co.retention[w];
+                const cnt = co.counts ? (co.counts[w] ?? 0) : Math.round((r ?? 0) * co.size);
                 if (r === undefined) {
                   return (
                     <span key={w} aria-hidden="true" style={{ height: 28, display: 'grid', placeItems: 'center' }}>
@@ -136,14 +242,14 @@ export default function CohortRetention({
                     onPointerEnter={() => setHover([ri, w])}
                     style={{
                       height: 28, borderRadius: 6, display: 'grid', placeItems: 'center', cursor: 'crosshair',
-                      backgroundColor: fill(r), color: textOn(r), fontWeight: 600, fontSize: 11,
+                      backgroundColor: fill(r), color: textOn(r), fontWeight: 700, fontSize: 11,
                       opacity: hover && !inCross ? 0.32 : 1,
                       boxShadow: isHover ? `0 0 0 2px ${k.fg}, 0 0 16px ${mix(accent, 60)}` : 'none',
                       transition: 'opacity .15s, box-shadow .15s',
-                      animation: `ow-cr-in .45s ${(ri + w) * 0.025}s cubic-bezier(.2,.8,.2,1) both`,
+                      animation: `ow-cr-in .45s ${(ri + Math.min(w, 8)) * 0.02}s cubic-bezier(.2,.8,.2,1) both`,
                     }}
                   >
-                    {mode === '%' ? (r * 100).toFixed(r >= 0.995 ? 0 : 1) : Math.round(r * co.size).toLocaleString('en-US')}
+                    {mode === '%' ? (r * 100).toFixed(r >= 0.995 || r === 0 ? 0 : 1) : cnt.toLocaleString('en-US')}
                   </span>
                 );
               })}

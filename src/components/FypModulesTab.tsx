@@ -983,13 +983,14 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
             <CohortRetention
               theme="light"
               accent="#2cc4ea"
-              title="Weekly Commit Report (Last 4 Weeks)"
-              periodLabel="W"
-              highlight={3}
+              title="Weekly Commit Report"
+              defaultWeeks={4}
+              columnLabels={filteredScores[0]?.weekLabels}
               cohorts={filteredScores.map((s) => ({
-                label: s.groupName.slice(0, 12),
-                size: Math.max(1, s.totalCommits),
-                retention: s.weeklyRetention || [0, 0, 0, 1],
+                label: s.groupName,
+                size: s.totalCommits,
+                retention: s.weeklyRetention || [0, 0, 0, 0],
+                counts: s.weeklyCounts,
               }))}
             />
 

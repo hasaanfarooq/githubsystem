@@ -124,7 +124,7 @@ export async function getRepoCommits(owner: string, repo: string, forceRefresh =
     const { data } = await octokit.repos.listCommits({
       owner,
       repo,
-      per_page: 50,
+      per_page: 100,
     });
     const expiresAt = new Date(now + CACHE_TTL_MS);
     commitsCache.set(key, { data, expiresAt: expiresAt.getTime() });

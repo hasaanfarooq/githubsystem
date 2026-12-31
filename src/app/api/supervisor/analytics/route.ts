@@ -98,6 +98,30 @@ export async function GET(req: NextRequest) {
             .map(([date, count]) => ({ date, count }))
             .sort((a, b) => a.date.localeCompare(b.date));
 
+          // Rolling 24-week calendar breakdown (auto-advances each week)
+          const TOTAL_WEEKS = 24;
+          const weeklyCounts = Array(TOTAL_WEEKS).fill(0);
+          const nowMs = Date.now();
+          const weekLabels = Array.from({ length: TOTAL_WEEKS }, (_, i) => {
+            const weeksAgo = TOTAL_WEEKS - 1 - i;
+            if (weeksAgo === 0) return 'This Wk';
+            const d = new Date(nowMs - weeksAgo * 7 * 86_400_000);
+            return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+          });
+          (rawCommits || []).forEach((c: any, idx: number) => {
+            const msg = String(c.commit?.message || '').trim().toLowerCase();
+            if (idx === rawCommits.length - 1 && msg === 'initial commit') return;
+            const dStr = c.commit?.author?.date;
+            if (!dStr) return;
+            const daysAgo = Math.max(0, Math.floor((nowMs - new Date(dStr).getTime()) / 86_400_000));
+            const weeksAgo = Math.floor(daysAgo / 7);
+            if (weeksAgo >= 0 && weeksAgo < TOTAL_WEEKS) {
+              weeklyCounts[TOTAL_WEEKS - 1 - weeksAgo] += 1;
+            }
+          });
+          const maxWeek = Math.max(1, ...weeklyCounts);
+          const weeklyRetention = weeklyCounts.map((cnt) => Number((cnt / maxWeek).toFixed(2)));
+
           return {
             groupId: group.id,
             groupName: group.name,
@@ -112,6 +136,9 @@ export async function GET(req: NextRequest) {
             contributions: contributionsList,
             recentCommits,
             timeline,
+            weekLabels,
+            weeklyCounts,
+            weeklyRetention,
             lastActivity: rawCommits.length > 0 ? rawCommits[0]?.commit?.author?.date : group.repository.updatedAt,
           };
         })

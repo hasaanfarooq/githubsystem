@@ -76,15 +76,26 @@ export async function GET(req: NextRequest) {
             .map(([date, count]) => ({ date, count }))
             .sort((a, b) => a.date.localeCompare(b.date));
 
-          // Compute 4-week activity breakdown (W0 = 3w ago, W1 = 2w ago, W2 = 1w ago, W3 = this week)
-          const weekCounts = [0, 0, 0, 0];
+          // Compute rolling 24-week calendar history (full 6-month FYP semester, auto-advances every week)
+          const TOTAL_WEEKS = 24;
+          const weekCounts = Array(TOTAL_WEEKS).fill(0);
           const nowMs = Date.now();
+          const weekLabels = Array.from({ length: TOTAL_WEEKS }, (_, i) => {
+            const weeksAgo = TOTAL_WEEKS - 1 - i;
+            if (weeksAgo === 0) return 'This Wk';
+            const d = new Date(nowMs - weeksAgo * 7 * 86_400_000);
+            return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+          });
+
           commits.forEach((c: any) => {
             const dStr = c.commit?.author?.date;
             if (!dStr) return;
             const daysAgo = Math.max(0, Math.floor((nowMs - new Date(dStr).getTime()) / 86_400_000));
-            const weekIdx = 3 - Math.min(3, Math.floor(daysAgo / 7));
-            if (weekIdx >= 0 && weekIdx <= 3) weekCounts[weekIdx] += 1;
+            const weeksAgo = Math.floor(daysAgo / 7);
+            if (weeksAgo >= 0 && weeksAgo < TOTAL_WEEKS) {
+              const weekIdx = TOTAL_WEEKS - 1 - weeksAgo;
+              weekCounts[weekIdx] += 1;
+            }
           });
           const maxWeek = Math.max(1, ...weekCounts);
           const weeklyRetention = weekCounts.map((cnt) => Number((cnt / maxWeek).toFixed(2)));
@@ -166,6 +177,8 @@ export async function GET(req: NextRequest) {
             recencyScore,
             overallScore,
             timeline,
+            weekLabels,
+            weeklyCounts: weekCounts,
             weeklyRetention,
             recentCommits,
             contributors,
