@@ -12,6 +12,7 @@ const SAFE_USER_SELECT = {
   session: true,
   role: true,
   supervisorId: true,
+  groupId: true,
   supervisor: { select: { id: true, name: true } },
   group: {
     select: {

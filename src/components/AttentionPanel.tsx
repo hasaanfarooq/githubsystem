@@ -24,7 +24,7 @@ interface AttentionItem {
   icon: React.ReactNode;
   title: string;
   detail: string;
-  action?: { label: string; tab: Tab };
+  action?: { label: string; tab?: Tab; onClick?: () => void };
 }
 
 const TONE: Record<AttentionItem['tone'], string> = {
@@ -41,22 +41,44 @@ export function AttentionPanel({
   analytics,
   milestones,
   usersList,
+  repos = [],
   isAdmin = false,
   onGo,
   onMilestonesChanged,
+  onAssigned,
   onNotify,
 }: {
   analytics: Array<{ groupName: string; totalCommits: number; lastActivity: string }>;
   milestones: Array<{ id: string; title: string; deadline: string; phase?: string }>;
-  usersList: Array<{ role: string; groupId?: string | null; supervisorId?: string | null; githubUsername?: string | null }>;
+  usersList: Array<{
+    id?: string;
+    name?: string;
+    email?: string;
+    rollNumber?: string | null;
+    role: string;
+    groupId?: string | null;
+    group?: { id: string; name?: string } | null;
+    supervisorId?: string | null;
+    githubUsername?: string | null;
+  }>;
+  repos?: Array<{
+    id: string;
+    name: string;
+    group?: { id: string; name: string; members: Array<{ id: string }> };
+  }>;
   isAdmin?: boolean;
   onGo: (tab: Tab) => void;
   onMilestonesChanged?: () => void;
+  onAssigned?: () => Promise<void> | void;
   onNotify?: (msg: { text: string; type: 'success' | 'error' }) => void;
 }) {
   const [open, setOpen] = useState(true);
   const [hidden, setHidden] = useState(false);
   const [showDeadlines, setShowDeadlines] = useState(false);
+  const [showQuickAssign, setShowQuickAssign] = useState(false);
+  const [quickStudentId, setQuickStudentId] = useState('');
+  const [quickGroupId, setQuickGroupId] = useState('');
+  const [assigningQuick, setAssigningQuick] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDeadline, setNewDeadline] = useState('');
   const [savingDeadline, setSavingDeadline] = useState(false);
@@ -92,7 +114,10 @@ export function AttentionPanel({
   );
 
   const students = usersList.filter((u) => u.role === 'FYP_MEMBER');
-  const noGroup = students.filter((u) => !u.groupId).length;
+  const unassignedStudents = students.filter((u) => !u.groupId && !u.group?.id);
+  const noGroup = unassignedStudents.length;
+  const openGroups = repos.filter((r) => r.group && (r.group.members?.length || 0) < 4);
+
   if (noGroup) {
     items.push({
       id: 'nogroup',
@@ -100,7 +125,10 @@ export function AttentionPanel({
       icon: <UserX className="w-4 h-4" />,
       title: `${noGroup} student${noGroup > 1 ? 's' : ''} not in any group`,
       detail: 'Assign them to a project repository.',
-      action: { label: 'Assign', tab: 'all_repos_mgmt' },
+      action: {
+        label: showQuickAssign ? 'Close' : 'Assign',
+        onClick: () => setShowQuickAssign((v) => !v),
+      },
     });
   }
   const noGithub = students.filter((u) => !u.githubUsername).length;
@@ -150,6 +178,28 @@ export function AttentionPanel({
       onNotify?.({ text: err.message, type: 'error' });
     } finally {
       setSavingDeadline(false);
+    }
+  };
+
+  const handleQuickAssign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickStudentId || !quickGroupId) return;
+    setAssigningQuick(true);
+    try {
+      const res = await fetch('/api/admin/repos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ groupId: quickGroupId, userId: quickStudentId, action: 'ADD' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to assign student');
+      setQuickStudentId('');
+      onNotify?.({ text: data.message, type: 'success' });
+      await onAssigned?.();
+    } catch (err: any) {
+      onNotify?.({ text: err.message, type: 'error' });
+    } finally {
+      setAssigningQuick(false);
     }
   };
 
@@ -272,6 +322,75 @@ export function AttentionPanel({
             </div>
           )}
 
+          {showQuickAssign && noGroup > 0 && (
+            <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-amber-950">
+                  Quick Assign Unassigned Student ({noGroup} available)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickAssign(false);
+                    onGo('all_repos_mgmt');
+                  }}
+                  className="text-xs font-bold text-[#005596] hover:underline"
+                >
+                  Open All Repos &amp; Users →
+                </button>
+              </div>
+              {openGroups.length === 0 ? (
+                <p className="text-xs text-amber-900">
+                  All existing projects already have 4/4 members. Create a new project repository in{' '}
+                  <button
+                    type="button"
+                    onClick={() => onGo('all_repos_mgmt')}
+                    className="font-bold underline"
+                  >
+                    All Repos &amp; Users
+                  </button>{' '}
+                  first.
+                </p>
+              ) : (
+                <form onSubmit={handleQuickAssign} className="flex flex-wrap items-center gap-2">
+                  <select
+                    required
+                    value={quickStudentId}
+                    onChange={(e) => setQuickStudentId(e.target.value)}
+                    className="flex-1 min-w-[200px] bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs text-slate-900"
+                  >
+                    <option value="">-- Select Unassigned Student --</option>
+                    {unassignedStudents.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.name} {st.rollNumber ? `(${st.rollNumber})` : ''} — {st.email}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    required
+                    value={quickGroupId}
+                    onChange={(e) => setQuickGroupId(e.target.value)}
+                    className="flex-1 min-w-[200px] bg-white border border-amber-300 rounded-lg px-3 py-1.5 text-xs text-slate-900"
+                  >
+                    <option value="">-- Select Project Group --</option>
+                    {openGroups.map((r) => (
+                      <option key={r.group!.id} value={r.group!.id}>
+                        {r.group!.name} ({r.group!.members.length}/4 members)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={assigningQuick || !quickStudentId || !quickGroupId}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    {assigningQuick ? 'Assigning...' : 'Assign Now'}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
           {items.length === 0 ? (
             <p className="text-sm text-slate-500">All caught up. Every project is active and nothing is due soon.</p>
           ) : (
@@ -286,7 +405,10 @@ export function AttentionPanel({
                   {it.action && (
                     <button
                       type="button"
-                      onClick={() => onGo(it.action!.tab)}
+                      onClick={() => {
+                        if (it.action!.onClick) it.action!.onClick();
+                        else if (it.action!.tab) onGo(it.action!.tab);
+                      }}
                       className="shrink-0 text-xs font-bold px-2.5 py-1 rounded-lg bg-white/80 border border-current/20 hover:bg-white"
                     >
                       {it.action.label}

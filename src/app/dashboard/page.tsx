@@ -928,7 +928,7 @@ export default function DashboardPage() {
 
   const RoleIcon = roleMeta.icon;
   const PIE_COLORS = ['#06b6d4', '#f59e0b', '#10b981', '#6366f1'];
-  const unassignedStudents = usersList.filter((u) => u.role === 'FYP_MEMBER' && !u.groupId);
+  const unassignedStudents = usersList.filter((u) => u.role === 'FYP_MEMBER' && !u.groupId && !u.group?.id);
 
   return (
     <div className="h-screen overflow-hidden bg-slate-100/60 flex font-sans">
@@ -1209,9 +1209,13 @@ export default function DashboardPage() {
               analytics={analytics}
               milestones={milestones}
               usersList={usersList}
+              repos={allAdminRepos}
               isAdmin={['UNI_HEAD', 'ADMIN', 'FYP_HEAD'].includes(currentUser.role)}
               onGo={(t) => switchTab(t as typeof activeTab)}
               onMilestonesChanged={loadMilestones}
+              onAssigned={async () => {
+                await Promise.all([loadAllAdminRepos(sessionFilter, sortOrder), loadUsers(), loadAnalytics()]);
+              }}
               onNotify={(msg) => setFeedbackMsg(msg)}
             />
           )}
