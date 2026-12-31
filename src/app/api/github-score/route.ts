@@ -5,7 +5,11 @@ import { getRepoCommits } from '@/lib/github';
 import { matchCommitAuthor } from '@/lib/commit-match';
 import { checkRateLimit } from '@/lib/rateLimit';
 
-// Standout Differentiator: Objective GitHub Activity-Based Progress Scoring (0 - 100)
+// Objective GitHub Activity-Based FYP Progress Score (0 - 100)
+// 1. Code Updates (/35)       — real commits excluding GitHub's auto "Initial commit"
+// 2. Work Regularity (/30)    — distinct active days worked across the project
+// 3. Team Participation (/20) — % of assigned group members who have committed
+// 4. Recent Activity (/15)    — recency of last real commit, scaled by actual work done (so 1 commit today != full points)
 export async function GET(req: NextRequest) {
   const session = await getVerifiedSession(req);
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -39,7 +43,14 @@ export async function GET(req: NextRequest) {
         groups.map(async (g) => {
           if (!g.repository) return null;
           const [owner, repoName] = g.repository.fullName.split('/');
-          const commits = await getRepoCommits(owner, repoName, forceRefresh);
+          const allCommits = await getRepoCommits(owner, repoName, forceRefresh);
+
+          // Exclude GitHub's auto-generated "Initial commit" (oldest commit created by auto_init)
+          const commits = allCommits.filter((c: any, idx: number) => {
+            const msg = String(c.commit?.message || '').trim().toLowerCase();
+            const isOldest = idx === allCommits.length - 1;
+            return !(isOldest && msg === 'initial commit');
+          });
 
           const totalCommits = commits.length;
           const uniqueDays = new Set(
@@ -49,15 +60,8 @@ export async function GET(req: NextRequest) {
           let daysSinceLast = 999;
           if (totalCommits > 0 && commits[0]?.commit?.author?.date) {
             const lastDate = new Date(commits[0].commit.author.date).getTime();
-            daysSinceLast = Math.floor((Date.now() - lastDate) / (1000 * 60 * 60 * 24));
+            daysSinceLast = Math.max(0, Math.floor((Date.now() - lastDate) / (1000 * 60 * 60 * 24)));
           }
-
-          const volumeScore = Math.min(35, Math.round((totalCommits / 20) * 35));
-          const consistencyScore = Math.min(35, Math.round((uniqueDays / 10) * 35));
-          const recencyScore =
-            totalCommits === 0 ? 0 : daysSinceLast <= 3 ? 30 : daysSinceLast <= 7 ? 22 : daysSinceLast <= 14 ? 12 : 5;
-
-          const overallScore = volumeScore + consistencyScore + recencyScore;
 
           const activityMap: Record<string, number> = {};
           const authorMap: Record<string, number> = {};
@@ -78,7 +82,7 @@ export async function GET(req: NextRequest) {
           commits.forEach((c: any) => {
             const dStr = c.commit?.author?.date;
             if (!dStr) return;
-            const daysAgo = Math.floor((nowMs - new Date(dStr).getTime()) / 86_400_000);
+            const daysAgo = Math.max(0, Math.floor((nowMs - new Date(dStr).getTime()) / 86_400_000));
             const weekIdx = 3 - Math.min(3, Math.floor(daysAgo / 7));
             if (weekIdx >= 0 && weekIdx <= 3) weekCounts[weekIdx] += 1;
           });
@@ -109,6 +113,23 @@ export async function GET(req: NextRequest) {
             };
           });
 
+          const totalMembers = g.members.length;
+          const activeMembers = studentReports.filter((st) => st.commits > 0).length;
+
+          // Fair, realistic 100-point FYP rubric:
+          // 1. Code Updates (0 - 35): scales up to 25 real commits
+          const volumeScore = Math.min(35, Math.round((totalCommits / 25) * 35));
+          // 2. Work Regularity (0 - 30): scales up to 12 distinct active days
+          const consistencyScore = Math.min(30, Math.round((uniqueDays / 12) * 30));
+          // 3. Team Participation (0 - 20): share of assigned students who pushed commits
+          const teamworkScore = totalMembers > 0 ? Math.round((activeMembers / totalMembers) * 20) : 0;
+          // 4. Recent Activity (0 - 15): scaled by work done (needs >= 5 real commits to unlock full 15 pts)
+          const rawRecency =
+            totalCommits === 0 ? 0 : daysSinceLast <= 3 ? 15 : daysSinceLast <= 7 ? 11 : daysSinceLast <= 14 ? 6 : daysSinceLast <= 30 ? 3 : 0;
+          const recencyScore = Math.round(rawRecency * Math.min(1, totalCommits / 5));
+
+          const overallScore = volumeScore + consistencyScore + teamworkScore + recencyScore;
+
           const recentCommits = commits.slice(0, 6).map((c: any, idx: number) => ({
             id: c.sha || String(idx),
             who: c.commit?.author?.name || c.author?.login || 'Unknown',
@@ -119,15 +140,29 @@ export async function GET(req: NextRequest) {
             unread: idx < 2,
           }));
 
+          const gradeLabel =
+            totalCommits === 0
+              ? 'Not Started'
+              : overallScore >= 75
+              ? 'Strong Momentum'
+              : overallScore >= 50
+              ? 'Steady Progress'
+              : overallScore >= 25
+              ? 'Early Progress'
+              : 'Just Started / At Risk';
+
           return {
             groupId: g.id,
             groupName: g.name,
             repoFullName: g.repository.fullName,
             totalCommits,
             activeDays: uniqueDays,
+            activeMembers,
+            totalMembers,
             daysSinceLastCommit: totalCommits === 0 ? null : daysSinceLast,
             volumeScore,
             consistencyScore,
+            teamworkScore,
             recencyScore,
             overallScore,
             timeline,
@@ -135,14 +170,7 @@ export async function GET(req: NextRequest) {
             recentCommits,
             contributors,
             studentReports,
-            gradeLabel:
-              overallScore >= 85
-                ? 'Excellent Momentum'
-                : overallScore >= 65
-                ? 'Steady Progress'
-                : overallScore >= 40
-                ? 'Needs Consistency'
-                : 'At Risk / Inactive',
+            gradeLabel,
           };
         })
       )

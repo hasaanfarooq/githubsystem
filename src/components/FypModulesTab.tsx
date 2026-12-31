@@ -865,14 +865,14 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
             GitHub Activity-Based Progress Scoring
           </h2>
           <p className="text-xs text-slate-500">
-            Each project gets a score out of 100: <strong>Work Done</strong> (up to 35, from number of commits),{' '}
-            <strong>Regularity</strong> (up to 35, from how many different days they committed) and{' '}
-            <strong>Recent Activity</strong> (up to 30, from how recently they last pushed).
+            Real FYP score out of 100 (ignores empty auto-generated Initial commits): <strong>Code Updates</strong> (35 pts, 25+ commits = full),{' '}
+            <strong>Work Regularity</strong> (30 pts, 12+ active days = full), <strong>Team Participation</strong> (20 pts, % of group members committing), and{' '}
+            <strong>Recent Activity</strong> (15 pts, unlocked as real commits grow).
             <span className="block mt-1">
-              <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1" />85+ Excellent
-              <span className="inline-block w-2 h-2 rounded-full bg-sky-500 ml-3 mr-1" />65+ Steady
-              <span className="inline-block w-2 h-2 rounded-full bg-amber-500 ml-3 mr-1" />40+ Needs consistency
-              <span className="inline-block w-2 h-2 rounded-full bg-rose-500 ml-3 mr-1" />Below 40 At risk
+              <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 mr-1" />75+ Strong
+              <span className="inline-block w-2 h-2 rounded-full bg-sky-500 ml-3 mr-1" />50+ Steady
+              <span className="inline-block w-2 h-2 rounded-full bg-amber-500 ml-3 mr-1" />25+ Early Progress
+              <span className="inline-block w-2 h-2 rounded-full bg-rose-500 ml-3 mr-1" />Below 25 Just Started / At Risk
             </span>
           </p>
         </div>
@@ -908,9 +908,10 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
                     Project: s.groupName,
                     Repository: s.repoFullName,
                     'Overall Score': s.overallScore,
-                    'Work Done (/35)': s.volumeScore,
-                    'Regularity (/35)': s.consistencyScore,
-                    'Recent Activity (/30)': s.recencyScore,
+                    'Code Updates (/35)': s.volumeScore,
+                    'Work Regularity (/30)': s.consistencyScore,
+                    'Team Participation (/20)': s.teamworkScore ?? 0,
+                    'Recent Activity (/15)': s.recencyScore,
                     Status: s.gradeLabel,
                     Student: r.name || '',
                     'GitHub Handle': r.githubUsername || 'Not linked',
@@ -961,7 +962,7 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
           {/* Left Column: Comparative Bar Chart + Cohort Retention Heatmap */}
           <div className="space-y-4">
             <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-              <h3 className="text-xs font-bold text-slate-700 mb-2">Project Score Comparison (Volume + Consistency + Recency)</h3>
+              <h3 className="text-xs font-bold text-slate-700 mb-2">Project Score Comparison (Out of 100)</h3>
               <div className="h-44">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={filteredScores}>
@@ -970,9 +971,10 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
                     <YAxis domain={[0, 100]} fontSize={10} stroke="#64748b" />
                     <Tooltip />
                     <Legend wrapperStyle={{ fontSize: '11px' }} />
-                    <Bar dataKey="volumeScore" name="Volume (35)" stackId="a" fill="#0891b2" />
-                    <Bar dataKey="consistencyScore" name="Consistency (35)" stackId="a" fill="#f59e0b" />
-                    <Bar dataKey="recencyScore" name="Recency (30)" stackId="a" fill="#10b981" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="volumeScore" name="Code Updates (35)" stackId="a" fill="#0891b2" />
+                    <Bar dataKey="consistencyScore" name="Work Regularity (30)" stackId="a" fill="#f59e0b" />
+                    <Bar dataKey="teamworkScore" name="Team Participation (20)" stackId="a" fill="#6366f1" />
+                    <Bar dataKey="recencyScore" name="Recent Activity (15)" stackId="a" fill="#10b981" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -1012,16 +1014,7 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
           </div>
 
           {filteredScores.map((s) => {
-            const radarData = [
-              { metric: 'Volume', score: Math.round((s.volumeScore / 35) * 100) },
-              { metric: 'Consistency', score: Math.round((s.consistencyScore / 35) * 100) },
-              { metric: 'Recency', score: Math.round((s.recencyScore / 30) * 100) },
-            ];
-            const pieBreakdown = [
-              { name: 'Volume (35)', value: s.volumeScore },
-              { name: 'Consistency (35)', value: s.consistencyScore },
-              { name: 'Recency (30)', value: s.recencyScore },
-            ];
+            const teamwork = s.teamworkScore ?? 0;
             return (
             <div key={s.groupId} className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
@@ -1034,7 +1027,13 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
                 <div className="text-right">
                   <div className="text-3xl font-black text-[#002147]">{s.overallScore}<span className="text-xs text-slate-400">/100</span></div>
                   <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded ${
-                    s.overallScore >= 65 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                    s.overallScore >= 75
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : s.overallScore >= 50
+                      ? 'bg-sky-100 text-sky-800'
+                      : s.overallScore >= 25
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-rose-100 text-rose-800'
                   }`}>
                     {s.gradeLabel}
                   </span>
@@ -1045,10 +1044,10 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
                   <span className="text-xs font-bold text-slate-700 block">1. Progress Breakdown (Easy View)</span>
-                  <div className="space-y-2 text-[11px]">
+                  <div className="space-y-2.5 text-[11px]">
                     <div>
                       <div className="flex justify-between font-semibold text-slate-700 mb-0.5">
-                        <span>Work Done (Commits)</span>
+                        <span>Code Updates ({s.totalCommits} commits)</span>
                         <span>{s.volumeScore} / 35</span>
                       </div>
                       <div className="w-full bg-slate-200 rounded-full h-2.5">
@@ -1057,20 +1056,29 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
                     </div>
                     <div>
                       <div className="flex justify-between font-semibold text-slate-700 mb-0.5">
-                        <span>Regularity (Active Days)</span>
-                        <span>{s.consistencyScore} / 35</span>
+                        <span>Work Regularity ({s.activeDays} days)</span>
+                        <span>{s.consistencyScore} / 30</span>
                       </div>
                       <div className="w-full bg-slate-200 rounded-full h-2.5">
-                        <div className="bg-amber-500 h-2.5 rounded-full" style={{ width: `${Math.round((s.consistencyScore / 35) * 100)}%` }} />
+                        <div className="bg-amber-500 h-2.5 rounded-full" style={{ width: `${Math.round((s.consistencyScore / 30) * 100)}%` }} />
                       </div>
                     </div>
                     <div>
                       <div className="flex justify-between font-semibold text-slate-700 mb-0.5">
-                        <span>Recent Activity</span>
-                        <span>{s.recencyScore} / 30</span>
+                        <span>Team Participation ({s.activeMembers ?? 0}/{s.totalMembers ?? 0} students)</span>
+                        <span>{teamwork} / 20</span>
                       </div>
                       <div className="w-full bg-slate-200 rounded-full h-2.5">
-                        <div className="bg-emerald-500 h-2.5 rounded-full" style={{ width: `${Math.round((s.recencyScore / 30) * 100)}%` }} />
+                        <div className="bg-indigo-500 h-2.5 rounded-full" style={{ width: `${Math.round((teamwork / 20) * 100)}%` }} />
+                      </div>
+                    </div>
+                    <div>
+                      <div className="flex justify-between font-semibold text-slate-700 mb-0.5">
+                        <span>Recent Activity ({s.daysSinceLastCommit !== null ? `${s.daysSinceLastCommit}d ago` : 'No commits'})</span>
+                        <span>{s.recencyScore} / 15</span>
+                      </div>
+                      <div className="w-full bg-slate-200 rounded-full h-2.5">
+                        <div className="bg-emerald-500 h-2.5 rounded-full" style={{ width: `${Math.round((s.recencyScore / 15) * 100)}%` }} />
                       </div>
                     </div>
                   </div>
@@ -1080,36 +1088,40 @@ export default function FypModulesTab({ currentUser, activeSection, onFeedback, 
                   <PetalChart
                     theme="light"
                     accent="#6366f1"
-                    title="Activity Petals"
-                    unit="pts"
+                    title="Score Breakdown"
+                    unit="/ 100 pts"
                     period={s.gradeLabel}
                     petals={[
-                      { label: 'Volume', value: s.volumeScore },
-                      { label: 'Consistency', value: s.consistencyScore },
-                      { label: 'Recency', value: s.recencyScore },
-                      { label: 'Commits', value: s.totalCommits },
-                      { label: 'Active Days', value: s.activeDays },
+                      { label: 'Code', value: s.volumeScore },
+                      { label: 'Regularity', value: s.consistencyScore },
+                      { label: 'Teamwork', value: teamwork },
+                      { label: 'Recent', value: s.recencyScore },
                     ]}
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 text-center text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
                 <div className="bg-slate-50 p-2 rounded border border-slate-200">
-                  <span className="text-[10px] text-slate-500 block">Commit Volume</span>
+                  <span className="text-[10px] text-slate-500 block">Code Updates</span>
                   <span className="font-bold text-slate-900">{s.volumeScore} / 35</span>
-                  <span className="text-[10px] text-slate-400 block">({s.totalCommits} commits)</span>
+                  <span className="text-[10px] text-slate-400 block">({s.totalCommits} real commits)</span>
                 </div>
                 <div className="bg-slate-50 p-2 rounded border border-slate-200">
-                  <span className="text-[10px] text-slate-500 block">Consistency</span>
-                  <span className="font-bold text-slate-900">{s.consistencyScore} / 35</span>
+                  <span className="text-[10px] text-slate-500 block">Work Regularity</span>
+                  <span className="font-bold text-slate-900">{s.consistencyScore} / 30</span>
                   <span className="text-[10px] text-slate-400 block">({s.activeDays} active days)</span>
                 </div>
                 <div className="bg-slate-50 p-2 rounded border border-slate-200">
-                  <span className="text-[10px] text-slate-500 block">Recency</span>
-                  <span className="font-bold text-slate-900">{s.recencyScore} / 30</span>
+                  <span className="text-[10px] text-slate-500 block">Teamwork</span>
+                  <span className="font-bold text-slate-900">{teamwork} / 20</span>
+                  <span className="text-[10px] text-slate-400 block">({s.activeMembers ?? 0}/{s.totalMembers ?? 0} active)</span>
+                </div>
+                <div className="bg-slate-50 p-2 rounded border border-slate-200">
+                  <span className="text-[10px] text-slate-500 block">Recent Activity</span>
+                  <span className="font-bold text-slate-900">{s.recencyScore} / 15</span>
                   <span className="text-[10px] text-slate-400 block">
-                    {s.daysSinceLastCommit !== null ? `${s.daysSinceLastCommit}d ago` : 'N/A'}
+                    {s.daysSinceLastCommit !== null ? `${s.daysSinceLastCommit}d ago` : 'None yet'}
                   </span>
                 </div>
               </div>
